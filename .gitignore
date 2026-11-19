@@ -1,0 +1,11 @@
+# Local database credentials, never committed.
+config.local.php
+
+# Office lock files.
+~$*
+
+# Logs.
+*.log
+
+# Freebuff's own project marker and caches.
+.freebuff/

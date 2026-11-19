@@ -1,0 +1,1778 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-slate-50">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OCPDC PPA Tracker</title>
+    <!-- Brand identity: seal, favicons and web app manifest, carried over from the prototype theme -->
+    <link rel="icon" href="images/favicon.ico" sizes="any">
+    <link rel="icon" href="images/favicon-32x32.png" type="image/png" sizes="32x32">
+    <link rel="icon" href="images/favicon-16x16.png" type="image/png" sizes="16x16">
+    <link rel="apple-touch-icon" href="images/apple-touch-icon.png" sizes="180x180">
+    <link rel="manifest" href="site.webmanifest">
+    <meta name="theme-color" content="#1c2a4a">
+    <meta name="description" content="Executive budget, AIP and PPA monitoring for the City Government of Laoag.">
+    <meta name="author" content="City Government of Laoag">
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <!-- Google Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+        <script src="assets/js/tailwind-config.js"></script>
+        <link rel="stylesheet" href="assets/css/ui.css">
+        <link rel="stylesheet" href="assets/css/app.css">
+</head>
+<body class="h-full font-sans text-slate-800 antialiased flex flex-col" style="visibility:hidden">
+
+    <!-- The shell's own failure surface. A load that fails is reported here and the page stays
+         put: bouncing to login.php with a valid session only bounced straight back to this page,
+         which is how a server fault used to look like an endless sign-in loop. -->
+    <div id="appLoadError" role="alert" class="hidden border-b border-amber-300 bg-amber-50 px-4 py-3 text-center text-xs font-semibold text-amber-900 sm:px-6"></div>
+
+    <!-- Top Bar Navigation -->
+    <header class="sticky top-0 z-30 bg-brand-800 text-white shadow-md">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 lg:h-16 lg:flex-nowrap lg:gap-4 lg:py-0">
+                <!-- Left: the brand, and the fiscal year every view and form is scoped to. -->
+                <div class="flex shrink-0 items-center gap-3">
+                    <img src="images/logo.png" alt="Official Seal of the City Government of Laoag" class="h-9 w-9 shrink-0 rounded-full border border-white/20 bg-white shadow">
+                    <div class="hidden min-w-0 shrink-0 sm:block">
+                        <h1 class="truncate text-base font-bold leading-tight">OCPDC <span class="font-extrabold tracking-wide">PPA Tracker</span></h1>
+                        <p class="hidden truncate text-[11px] text-slate-300 2xl:block">City Government of Laoag · Province of Ilocos Norte</p>
+                    </div>
+                    <div id="fiscalYearControl" class="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 py-1.5 pl-2.5 pr-1.5">
+                        <i class="fa-solid fa-calendar-days text-[11px] text-brand-200" aria-hidden="true"></i>
+                        <label for="fiscalYearSelect" class="sr-only">Fiscal year</label>
+                        <select id="fiscalYearSelect" data-change="changeFiscalYear" class="max-w-[8.5rem] cursor-pointer rounded border-0 bg-transparent py-0.5 pl-1 pr-5 text-xs font-semibold text-white focus:outline-none sm:max-w-[9.5rem]"></select>
+                        <!-- The picker's own text already says "(active)", so the marker is a dot:
+                             the state that needs words is CLOSED, which freezes every write. -->
+                        <span id="fiscalYearActiveTag" class="hidden h-2 w-2 shrink-0 rounded-full bg-emerald-400" title="This is the active fiscal year" aria-label="Active fiscal year"></span>
+                        <span id="fiscalYearClosedTag" class="hidden rounded bg-rose-500/40 px-1.5 py-0.5 text-[10px] font-bold text-rose-50" title="This fiscal year is closed: it can still be read, reported and exported, but nothing can be written into it">CLOSED</span>
+                        <!-- Opening a year, freezing one, making it active and carrying a finished
+                             program forward are administrative acts done a few times a year, so they
+                             live in the fiscal-year dialog this opens rather than in the header. -->
+                        <button id="btnFiscalYearManage" type="button" data-action="openFiscalYearModal" title="Manage fiscal years: open one, close or reopen it, make it active, or carry a finished program forward" class="hidden items-center justify-center rounded border border-white/15 bg-white/5 p-1 text-[11px] text-slate-200 transition hover:bg-white/20">
+                            <i class="fa-solid fa-gear" aria-hidden="true"></i><span class="sr-only">Manage fiscal years</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Left centers and right utilities sit either side of this: the sections the
+                     account may open. Each control below is one item of the catalogue in
+                     assets/js/navigation.js, which decides whether the item is offered, which menu
+                     it lands in and how it is labelled. The wiring stays in the markup so the
+                     dispatcher convention is read (and checked) exactly as everywhere else.
+                     Every control starts hidden: `renderHeaderNav()` places the permitted ones and
+                     leaves the rest, so an account is never handed a section it cannot open. -->
+                <div id="navControls" class="hidden" aria-hidden="true">
+                    <button id="btnReviewInbox" data-nav-item="reviewInbox" data-action="setDashboardView" data-arg="review" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                        <span id="reviewInboxBadge" class="app-menu-badge hidden"></span>
+                    </button>
+                    <button id="btnAipLedger" data-nav-item="ledger" data-action="setDashboardView" data-arg="ledger" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnCpdoDashboard" data-nav-item="obligation" data-action="setDashboardView" data-arg="obligation" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                        <span class="app-menu-hint" data-nav-hint></span>
+                    </button>
+                    <button id="btnRoleDashboard" data-nav-item="budget" data-action="setDashboardView" data-arg="role" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnApprovals" data-nav-item="approvals" data-action="openApprovalsModal" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                        <span id="approvalsBadge" class="app-menu-badge hidden"></span>
+                    </button>
+                    <button id="btnReports" data-nav-item="reports" data-action="setDashboardView" data-arg="reports" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnAnalytics" data-nav-item="analytics" data-action="setDashboardView" data-arg="analytics" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnManageUsers" data-nav-item="users" data-action="openUsersModal" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnImport" data-nav-item="import" data-action="openImportModal" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                    <button id="btnAuditTrail" data-nav-item="audit" data-action="openAuditModal" role="menuitem" class="app-menu-item hidden">
+                        <i class="app-menu-icon" data-nav-icon aria-hidden="true"></i><span class="truncate" data-nav-label></span>
+                    </button>
+                </div>
+                <nav id="primaryNav" aria-label="Application navigation" class="hidden w-full items-center gap-1 min-[1366px]:flex min-[1366px]:w-auto min-[1366px]:flex-1 min-[1366px]:justify-center"></nav>
+
+                <!-- Right: the theme control and the signed-in account -->
+                <div class="ml-auto flex shrink-0 items-center gap-2">
+                    <button id="themeToggle" type="button" data-action="toggleTheme" title="Switch to dark mode" aria-label="Switch to dark mode" class="grid h-9 w-9 place-items-center rounded-lg border border-white/15 bg-white/10 text-xs text-slate-100 transition hover:bg-white/20">
+                        <i id="themeIcon" class="fa-solid fa-moon" aria-hidden="true"></i>
+                    </button>
+
+                    <!-- Account menu: who is signed in, and the two things one does only to oneself. -->
+                    <div class="relative" data-menu="profile">
+                        <button id="btnProfileMenu" type="button" data-action="toggleHeaderMenu" data-arg="profile" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu" class="flex items-center gap-2 rounded-lg border border-white/15 bg-white/10 py-1.5 pl-1.5 pr-2 text-left transition hover:bg-white/20">
+                            <span id="profileInitials" class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-brand-500 text-[10px] font-bold uppercase text-white">--</span>
+                            <span class="hidden min-w-0 flex-col min-[1366px]:flex">
+                                <span id="signedInUser" class="max-w-[9rem] truncate text-xs font-semibold leading-tight text-white 2xl:max-w-[12rem]">Signed in</span>
+                                <span class="flex min-w-0 items-center gap-1">
+                                    <span id="signedInRole" class="shrink-0 rounded bg-white/15 px-1.5 text-[10px] font-bold leading-4 tracking-wide text-slate-100"></span>
+                                </span>
+                            </span>
+                            <i class="fa-solid fa-chevron-down text-[10px] text-slate-400" aria-hidden="true"></i>
+                        </button>
+                        <div id="profileMenu" data-menu-panel class="absolute right-0 z-40 mt-2 hidden w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                            <div class="rounded-lg bg-slate-50 px-3 py-2.5">
+                                <p id="profileFullName" class="truncate text-xs font-semibold text-slate-800">Signed in</p>
+                                <p id="profileUsername" class="mt-0.5 truncate text-[11px] text-slate-500"></p>
+                                <p id="profileRoleLabel" class="mt-1 truncate text-[11px] font-medium text-slate-600"></p>
+                                <!-- The office name is long, so it is stated here in full rather
+                                     than crowding the trigger in the header row. -->
+                                <p id="profileOffice" class="mt-0.5 truncate text-[11px] text-slate-500"></p>
+                            </div>
+                            <!-- `false` is the argument the handler declares: this is the voluntary change, and
+                                 without an explicit argument the dispatcher would hand the handler its own
+                                 button, whose truthiness would show the forced-change wording. -->
+                            <button id="btnChangePassword" type="button" data-action="openChangePasswordModal" data-arg="false" class="app-menu-item mt-1">
+                                <i class="app-menu-icon fa-solid fa-key" aria-hidden="true"></i><span>Change password</span>
+                            </button>
+                            <div class="my-1 h-px bg-slate-200"></div>
+                            <button type="button" data-action="logout" class="app-menu-item">
+                                <i class="app-menu-icon fa-solid fa-right-from-bracket" aria-hidden="true"></i><span>Sign out</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Below lg the sections collapse into this drawer, rendered from the same
+                         catalogue. It is a menu like the others, so the same rule opens and closes
+                         it and only one menu is ever open at a time. -->
+                    <div class="relative min-[1366px]:hidden" data-menu="mobile">
+                        <button id="btnMobileNav" type="button" data-action="toggleHeaderMenu" data-arg="mobile" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="mobileNav" aria-label="Open the navigation menu" class="grid h-9 w-9 place-items-center rounded-lg border border-white/15 bg-white/10 text-xs text-slate-100 transition hover:bg-white/20">
+                            <i class="fa-solid fa-bars" aria-hidden="true"></i>
+                        </button>
+                        <div id="mobileNav" data-menu-panel class="absolute right-0 z-40 mt-2 max-h-[75vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl custom-scrollbar"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+        <!-- Role Context & Notification Banner -->
+        <div id="roleBanner" class="bg-blue-50 border-l-4 border-blue-500 px-4 py-3 rounded-r-md flex items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-3">
+                <i id="roleBannerIcon" class="fa-solid fa-shield-halved text-blue-600 text-lg shrink-0"></i>
+                <div>
+                    <h2 id="roleBannerTitle" class="text-sm font-bold text-blue-900">System Admin Mode Active</h2>
+                    <p id="roleBannerDesc" class="text-xs text-blue-700">Manage accounts and maintain the AIP ledger.</p>
+                </div>
+            </div>
+            <span id="roleBadge" class="shrink-0 px-2.5 py-1 rounded-md text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200">ADMIN</span>
+        </div>
+
+        <section id="roleDashboardView" class="hidden space-y-5" aria-labelledby="roleDashboardTitle">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h2 id="roleDashboardTitle" class="text-lg font-bold text-slate-900">Budget Dashboard</h2>
+                    <p id="roleDashboardDescription" class="text-xs text-slate-500">Review project allocations and quarterly budget performance.</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <div id="roleDashboardModeToggle" class="hidden items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+                        <button type="button" data-action="toggleRoleDashboardMode" data-arg="budget" class="rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-white">Executive Budget</button>
+                        <button type="button" data-action="toggleRoleDashboardMode" data-arg="monitoring" class="rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-white">PPA Monitoring</button>
+                    </div>
+                    <button data-action="exportRoleDashboardCSV" class="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-slate-900">
+                        <i class="fa-solid fa-file-csv mr-1.5 text-emerald-400"></i><span id="budgetDashboardExportLabel">Export Budget CSV</span>
+                    </button>
+                    <button data-action="exportRoleDashboardXlsx" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-emerald-800">
+                        <i class="fa-solid fa-file-excel mr-1.5"></i><span id="budgetDashboardXlsxLabel">Export Budget XLSX</span>
+                    </button>
+                    <!-- The empty argument is the handler's own "no entry" default: a blank form rather
+                         than an edit of the row whose id would otherwise be read off the button. -->
+                    <button id="btnAddExecutiveBudget" data-action="openExecutiveBudgetForm" data-arg="" class="hidden rounded-lg bg-brand-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-700">
+                        <i class="fa-solid fa-plus mr-1.5"></i>Add Budget Entry
+                    </button>
+                    <button id="clearActiveBudgets" type="button" data-action="clearActiveBudgets" class="hidden rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-50">
+                        <i class="fa-solid fa-trash-can mr-1.5"></i>Clear active FY Budget
+                    </button>
+                    <button data-action="setDashboardView" data-arg="ledger" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50">
+                        <i class="fa-solid fa-table-list mr-1.5"></i>AIP Matrix
+                    </button>
+                </div>
+            </div>
+            <p id="executiveBudgetAipRequiredNotice" class="hidden text-xs text-amber-800">Office-level budget entries can be added without an AIP link; the AIP field is optional.</p>
+
+            <section id="ppaMonitoringReport" class="hidden space-y-5">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                <article class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Projects</p>
+                    <p id="budgetDashboardProjectCount" class="mt-1 text-xl font-bold text-slate-900">0</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Matching current ledger filters</p>
+                </article>
+                <article class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Annual AIP Budget</p>
+                    <p id="budgetDashboardAnnual" class="mt-1 text-xl font-bold text-emerald-800">₱0.00</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Recorded annual amount across matching projects</p>
+                </article>
+                <article class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p id="budgetDashboardLinkedAnnualTitle" class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Linked Annual Budget Amount</p>
+                    <p id="budgetDashboardLinkedAnnual" class="mt-1 text-xl font-bold text-indigo-800">—</p>
+                    <p id="budgetDashboardLinkedAnnualNote" class="mt-1 text-[11px] text-slate-500">Linked Executive Budget totals</p>
+                </article>
+                <article class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p id="budgetDashboardFirstSemesterTitle" class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">First Semester Actual</p>
+                    <p id="budgetDashboardFirstSemester" class="mt-1 text-xl font-bold text-blue-800">₱0.00</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Q1 + Q2 obligations incurred</p>
+                </article>
+                <article class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <p id="budgetDashboardSecondSemesterTitle" class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Second Semester Estimate</p>
+                    <p id="budgetDashboardSecondSemester" class="mt-1 text-xl font-bold text-amber-800">₱0.00</p>
+                    <p class="mt-1 text-[11px] text-slate-500">Q3 + Q4 planned allocations</p>
+                </article>
+            </div>
+
+            <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] leading-relaxed text-amber-900">
+                Project-level imported quarterly monitoring is shown separately below. Account-code appropriations and quarterly plans are compared across the prior, selected, and next fiscal years; account-code actuals come from dated obligation transactions.
+            </div>
+
+            <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div class="flex flex-col gap-1 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <h3 class="text-sm font-bold text-slate-800">PPA Project Quarterly Monitoring</h3>
+                    <p id="projectMonitoringDescription" class="text-[11px] text-slate-500">View imported physical and financial performance separately by quarter.</p>
+                </div>
+                <div class="grid gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:grid-cols-[minmax(16rem,1fr)_16rem]">
+                    <label class="text-[11px] font-medium text-slate-600">Search project
+                        <input id="projectMonitoringSearch" type="search" data-input="filterProjectMonitoring" placeholder="AIP reference or project name" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal">
+                    </label>
+                    <label class="text-[11px] font-medium text-slate-600">Implementing office
+                        <select id="projectMonitoringOffice" data-change="filterProjectMonitoring" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                            <option value="ALL">All Offices</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="flex gap-1 border-b border-slate-200 px-4 pt-3" role="tablist" aria-label="PPA monitoring type">
+                    <button id="physicalMonitoringTab" type="button" role="tab" aria-controls="physicalMonitoringPanel" aria-selected="true" data-action="setProjectMonitoringTab" data-arg="physical" class="border-b-2 border-brand-600 px-3 py-2 text-xs font-semibold text-brand-700">Physical Performance</button>
+                    <button id="financialMonitoringTab" type="button" role="tab" aria-controls="financialMonitoringPanel" aria-selected="false" data-action="setProjectMonitoringTab" data-arg="financial" class="border-b-2 border-transparent px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">Financial Performance</button>
+                </div>
+                <div id="physicalMonitoringPanel" role="tabpanel" aria-labelledby="physicalMonitoringTab">
+                    <div class="max-h-[55vh] overflow-auto custom-scrollbar">
+                        <table class="w-full min-w-[1100px] border-collapse text-left text-xs">
+                            <thead id="physicalMonitoringHead" class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600"></thead>
+                            <tbody id="physicalMonitoringRows" class="divide-y divide-slate-200"></tbody>
+                        </table>
+                    </div>
+                    <div id="physicalMonitoringEmpty" class="hidden p-8 text-center text-sm text-slate-500">No physical performance data is recorded for the selected projects and fiscal year.</div>
+                </div>
+                <div id="financialMonitoringPanel" role="tabpanel" aria-labelledby="financialMonitoringTab" class="hidden">
+                    <div class="border-b border-amber-100 bg-amber-50 px-4 py-2 text-[11px] text-amber-900">Quarterly obligation amounts are reported monitoring totals, not individual account-register transactions.</div>
+                    <div class="max-h-[55vh] overflow-auto custom-scrollbar">
+                        <table class="w-full min-w-[1500px] border-collapse text-left text-xs">
+                            <thead id="financialMonitoringHead" class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600"></thead>
+                            <tbody id="financialMonitoringRows" class="divide-y divide-slate-200"></tbody>
+                        </table>
+                    </div>
+                    <div id="financialMonitoringEmpty" class="hidden p-8 text-center text-sm text-slate-500">No financial performance data is recorded for the selected projects and fiscal year.</div>
+                </div>
+            </div>
+
+            <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div class="flex flex-col gap-1 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-800">Linked Budget and Quarterly Monitoring</h3>
+                        <p class="text-[11px] text-slate-500">One row per linked AIP account code; each quarter shows its planned amount and dated obligations.</p>
+                    </div>
+                    <span id="budgetDashboardUpdated" class="text-[11px] text-slate-400">Live ledger data</span>
+                </div>
+                <div class="max-h-[65vh] overflow-auto custom-scrollbar">
+                    <table class="w-full min-w-[2600px] border-collapse text-left text-xs">
+                        <thead id="budgetDashboardHead" class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600"></thead>
+                        <tbody id="budgetDashboardRows" class="divide-y divide-slate-200"></tbody>
+                    </table>
+                </div>
+                <div id="budgetDashboardEmpty" class="hidden p-8 text-center text-sm text-slate-500">No projects match the selected filters.</div>
+            </div>
+            </section>
+
+            <section id="executiveBudgetReport" class="hidden space-y-4">
+                <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] leading-relaxed text-amber-900">
+                    Executive Budget recap follows the workbook’s office and fund-source grouping. These are independent records managed here, not copies of AIP project amounts. Prior-year approved amounts and adjustments are not recorded and are shown as unavailable.
+                </div>
+                <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div class="flex flex-col gap-1 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-800">Executive Budget Recapitulation — FY 2026</h3>
+                            <p class="text-[11px] text-slate-500">Independent budget entries grouped by implementing office and fund source.</p>
+                        </div>
+                        <div class="flex items-center gap-3">
+                            <button data-action="exportExecutiveBudgetToCSV" data-arg="csv" class="rounded-md bg-slate-800 px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-slate-900"><i class="fa-solid fa-file-csv mr-1 text-emerald-400"></i>Export Executive Budget</button>
+                            <button data-action="exportExecutiveBudgetXlsx" class="rounded-md bg-emerald-700 px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-emerald-800"><i class="fa-solid fa-file-excel mr-1"></i>Export XLSX</button>
+                            <span id="executiveBudgetOfficeCount" class="text-[11px] text-slate-500">0 offices</span>
+                        </div>
+                    </div>
+                    <div class="max-h-[65vh] overflow-auto custom-scrollbar">
+                        <table class="w-full min-w-[2600px] border-collapse text-left text-xs">
+                            <thead class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600">
+                                <tr>
+                                    <th rowspan="2" class="border-r border-slate-200 p-2.5">Office</th>
+                                    <th colspan="11" class="border-r border-slate-200 p-2.5 text-center">Proposed Budget FY 2026</th>
+                                    <th colspan="12" class="border-r border-slate-200 p-2.5 text-center">CY 2025 Actual</th>
+                                    <th colspan="10" class="p-2.5 text-center">Changes — FY 2026 vs 2025</th>
+                                </tr>
+                                <tr>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Personal Services<br>General Fund</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">MOOE<br>General Fund</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Capital Outlays<br>General Fund</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Financial Expenses<br>System category</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">20% DF</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">5% LDRRM</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">GAD</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Other SPAs</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Special Purpose<br>Appropriations</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Other Funds<br>System category</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Total</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Personal Services</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">PS Adjustments<br>Monetization</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">PS Adjustments<br>Medical Allowance</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">PS As Adjusted</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">MOOE</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Capital Outlays</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">20% DF</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">5% LDRRM</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">GAD</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Other SPAs</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Special Purpose<br>Appropriations</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Total FY 2025</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Personal Services</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">MOOE</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Capital Outlays</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">20% DF</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">5% LDRRM</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">GAD</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Other SPAs</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Special Purpose<br>Appropriations</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Total Change</th>
+                                    <th class="p-2.5 text-right">% Change</th>
+                                </tr>
+                            </thead>
+                            <tbody id="executiveBudgetRows" class="divide-y divide-slate-200"></tbody>
+                            <tfoot id="executiveBudgetTotals" class="border-t-2 border-slate-300 bg-slate-100 font-bold"></tfoot>
+                        </table>
+                    </div>
+                    <div id="executiveBudgetEmpty" class="hidden p-8 text-center text-sm text-slate-500">No budget entries match these filters.</div>
+                </div>
+                <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div class="grid grid-cols-1 gap-3 border-b border-slate-200 bg-white p-4 sm:grid-cols-3">
+                        <label class="text-[11px] font-semibold text-slate-600 sm:col-span-1">Search budget entries
+                            <input id="executiveBudgetSearch" type="search" data-input="renderExecutiveBudget" placeholder="Office or description..." class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-normal">
+                        </label>
+                        <label class="text-[11px] font-semibold text-slate-600">Implementing Office
+                            <select id="executiveBudgetOfficeFilter" data-change="renderExecutiveBudget" class="mt-1 w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-normal">
+                                <option value="ALL">All Offices</option>
+                            </select>
+                        </label>
+                        <label class="text-[11px] font-semibold text-slate-600">Funding Source
+                            <select id="executiveBudgetFundingFilter" data-change="renderExecutiveBudget" class="mt-1 w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-normal">
+                                <option value="ALL">All Funding Sources</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-800">Executive Budget Entries</h3>
+                            <p class="text-[11px] text-slate-500">Manage office/fund entries and open the Obligation Request for a linked approved AIP.</p>
+                        </div>
+                        <span id="executiveBudgetEntryCount" class="text-[11px] text-slate-500">0 entries</span>
+                    </div>
+                    <div class="max-h-[50vh] overflow-auto custom-scrollbar">
+                        <table class="w-full min-w-[1100px] border-collapse text-left text-xs">
+                            <thead class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600">
+                                <tr>
+                                    <th class="border-r border-slate-200 p-2.5">Office / Budget Description</th>
+                                    <th class="border-r border-slate-200 p-2.5">Funding Source</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Personal Services</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">MOOE</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Financial Expenses</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Capital Outlay</th>
+                                    <th class="border-r border-slate-200 p-2.5 text-right">Total</th>
+                                    <th class="p-2.5 text-center">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="executiveBudgetEntryRows" class="divide-y divide-slate-200"></tbody>
+                        </table>
+                    </div>
+                    <div id="executiveBudgetEntriesEmpty" class="hidden p-8 text-center text-sm text-slate-500">No budget entries match these filters.</div>
+                </div>
+            </section>
+        </section>
+
+        <div id="executiveBudgetModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+            <section role="dialog" aria-modal="true" aria-labelledby="executiveBudgetModalTitle" class="max-h-[92vh] w-full max-w-2xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between bg-slate-900 px-6 py-4 text-white">
+                    <div>
+                        <h3 id="executiveBudgetModalTitle" class="text-base font-bold">Add Executive Budget Entry</h3>
+                        <p class="mt-1 text-xs text-slate-300">Link to an approved AIP if needed, or leave it blank for an office-level appropriation.</p>
+                    </div>
+                    <button type="button" data-action="closeExecutiveBudgetForm" aria-label="Close budget form" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form id="executiveBudgetForm" class="max-h-[calc(92vh-72px)] space-y-4 overflow-y-auto p-5">
+                    <input id="executiveBudgetEntryId" type="hidden">
+                    <div id="executiveBudgetFormError" class="hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800" role="alert"></div>
+                    <div class="grid gap-4 sm:grid-cols-2">
+                        <label class="text-xs font-semibold text-slate-700 sm:col-span-2">Find approved AIP
+                            <input id="executiveBudgetAipSearch" type="search" data-input="filterExecutiveBudgetAips" autocomplete="off" placeholder="Type AIP code, project, or office" class="mt-1 w-full rounded border border-slate-300 p-2 font-normal">
+                        </label>
+                        <label class="text-xs font-semibold text-slate-700 sm:col-span-2">Approved AIP (optional)
+                            <select id="executiveBudgetAip" data-change="syncExecutiveBudgetAip" class="mt-1 w-full rounded border border-slate-300 p-2 font-normal" title="Choose an approved AIP to link this budget; leave blank for an office-level appropriation.">
+                                <option value="">Select approved AIP or leave blank for office-level entry</option>
+                            </select>
+                        </label>
+                        <label class="text-xs font-semibold text-slate-700">Budget Description / Line *
+                            <input id="executiveBudgetDescription" maxlength="240" required placeholder="Program, project, or budget line" class="mt-1 w-full rounded border border-slate-300 p-2 font-normal">
+                        </label>
+                        <label class="text-xs font-semibold text-slate-700">Implementing Office *
+                            <input id="executiveBudgetOffice" maxlength="160" placeholder="Office or department" class="mt-1 w-full rounded border border-slate-300 bg-white p-2 font-normal">
+                        </label>
+                        <label class="text-xs font-semibold text-slate-700 sm:col-span-2">Funding Source *
+                            <select id="executiveBudgetFundingSource" required class="mt-1 w-full rounded border border-slate-300 bg-white p-2 font-normal">
+                                <option value="General Fund">General Fund</option>
+                                <option value="20% Development Fund">20% Development Fund</option>
+                                <option value="LDRRMF (5% Calamity)">LDRRMF (5% Calamity)</option>
+                                <option value="GAD Fund">GAD Fund</option>
+                                <option value="SEF (Special Education Fund)">SEF (Special Education Fund)</option>
+                                <option value="Other Special Purpose Appropriation">Other Special Purpose Appropriation</option>
+                                <option value="National Subsidy / Grant">National Subsidy / Grant</option>
+                                <option value="External Borrowings">External Borrowings</option>
+                            </select>
+                        </label>
+                    </div>
+                    <fieldset class="rounded-lg border border-slate-200 p-3">
+                        <legend class="px-1 text-xs font-bold text-slate-800">Fund Category Allocation</legend>
+                        <p class="mb-3 text-[11px] text-slate-500">If an approved AIP is selected, the office and funding source are filled automatically. Otherwise, complete them manually for an office-level appropriation.</p>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <label class="text-xs font-semibold text-slate-700">Personal Services
+                                <input id="executiveBudgetPs" type="number" min="0" step="0.01" value="0" required class="executive-budget-amount mt-1 w-full rounded border border-slate-300 p-2 text-right font-mono font-normal">
+                            </label>
+                            <label class="text-xs font-semibold text-slate-700">Maintenance and Other Operating Expenses
+                                <input id="executiveBudgetMooe" type="number" min="0" step="0.01" value="0" required class="executive-budget-amount mt-1 w-full rounded border border-slate-300 p-2 text-right font-mono font-normal">
+                            </label>
+                            <label class="text-xs font-semibold text-slate-700">Financial Expenses
+                                <input id="executiveBudgetFe" type="number" min="0" step="0.01" value="0" required class="executive-budget-amount mt-1 w-full rounded border border-slate-300 p-2 text-right font-mono font-normal">
+                            </label>
+                            <label class="text-xs font-semibold text-slate-700">Capital Outlay
+                                <input id="executiveBudgetCo" type="number" min="0" step="0.01" value="0" required class="executive-budget-amount mt-1 w-full rounded border border-slate-300 p-2 text-right font-mono font-normal">
+                            </label>
+                        </div>
+                        <p class="mt-3 text-right text-xs font-semibold text-slate-700">Entry total: <span id="executiveBudgetEntryTotal">₱0.00</span></p>
+                    </fieldset>
+                    <label class="block text-xs font-semibold text-slate-700">Remarks
+                        <textarea id="executiveBudgetRemarks" maxlength="1000" rows="3" class="mt-1 w-full rounded border border-slate-300 p-2 font-normal"></textarea>
+                    </label>
+                    <div class="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                        <button type="button" data-action="closeExecutiveBudgetForm" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">Cancel</button>
+                        <button id="saveExecutiveBudgetEntry" type="submit" class="rounded-lg bg-brand-600 px-5 py-2 text-xs font-bold text-white hover:bg-brand-700">Save Budget Entry</button>
+                    </div>
+                </form>
+            </section>
+        </div>
+
+        <section id="cpdoDashboardView" class="hidden space-y-5" aria-labelledby="cpdoDashboardTitle">
+            <div id="cpdoRegisterOverview">
+                <div class="flex flex-col gap-3 rounded-2xl bg-gradient-to-r from-brand-900 via-brand-800 to-brand-700 p-6 text-white shadow-lg sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <p class="text-xs font-semibold uppercase tracking-[0.2em] text-brand-200">Budget Management</p>
+                        <h2 id="cpdoDashboardTitle" class="mt-1 text-2xl font-bold">Obligation Request</h2>
+                        <p id="cpdoDashboardDescription" class="mt-1 max-w-2xl text-sm text-brand-100">Track appropriation indexes, obligations, and remaining balances for each linked AIP.</p>
+                    </div>
+                    <button data-action="setDashboardView" data-arg="role" class="rounded-lg border border-white/30 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/10">
+                        <i class="fa-solid fa-arrow-left mr-2"></i>Budget Dashboard
+                    </button>
+                </div>
+                <section id="obrCreatePanel" class="hidden rounded-xl border border-emerald-200 bg-white p-4 shadow-sm">
+                    <h3 class="text-sm font-bold text-slate-800">New Obligation Request (ObR)</h3>
+                    <p class="mt-1 text-xs text-slate-500">Projects appear here as soon as their appropriation indexes are saved. Approved requests are posted to the selected index.</p>
+                    <div class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <label class="text-xs font-medium text-slate-600">Posted AIP project
+                            <select id="obrAipSelect" data-change="updateObligationRequestAip" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                                <option value="">Choose an AIP project</option>
+                            </select>
+                        </label>
+                        <label class="text-xs font-medium text-slate-600 sm:col-span-2">Appropriation index
+                            <select id="obrRegisterIndex" data-change="updateObligationRequestBalance" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                                <option value="">Choose an account index</option>
+                            </select>
+                        </label>
+                        <div id="obrBalanceSummary" class="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900 sm:col-span-2 xl:col-span-4">Select an AIP and appropriation index to view its remaining balance.</div>
+                        <label class="text-xs font-medium text-slate-600">Payee / supplier
+                            <input id="obrPayee" maxlength="180" autocomplete="organization" data-input="updateObligationRequestBalance" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                        </label>
+                        <label class="text-xs font-medium text-slate-600 sm:col-span-2">Particulars / purpose
+                            <input id="obrParticulars" maxlength="1000" data-input="updateObligationRequestBalance" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                        </label>
+                        <label class="text-xs font-medium text-slate-600">Requested amount
+                            <input id="obrAmount" type="number" min="0.01" step="0.01" data-input="updateObligationRequestBalance" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                        </label>
+                        <div class="flex items-end sm:col-span-2 xl:col-span-4">
+                            <button type="button" data-action="createObligationRequest" class="rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">Submit ObR request</button>
+                        </div>
+                    </div>
+                </section>
+                <section id="obrRequestsPanel" class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div class="flex flex-col gap-3 border-b border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-800">ObR Requests</h3>
+                            <p class="mt-1 text-xs text-slate-500">Pending requests reserve index balances; approved requests are posted to the AIP obligation register.</p>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" data-action="exportObrCSV" class="self-start rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"><i class="fa-solid fa-file-csv mr-1 text-emerald-600"></i>Export CSV</button>
+                            <button type="button" data-action="exportObrXlsx" class="self-start rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50"><i class="fa-solid fa-file-excel mr-1"></i>Export XLSX</button>
+                        </div>
+                    </div>
+                    <div class="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                        <div class="grid gap-3 md:grid-cols-[minmax(16rem,1fr)_12rem_auto] md:items-end">
+                            <label class="text-[11px] font-medium text-slate-600">Search requests
+                                <input id="obrSearch" type="search" data-input="renderObligationRequests" placeholder="ObR no., payee, or AIP" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal">
+                            </label>
+                            <label class="text-[11px] font-medium text-slate-600">Status
+                                <select id="obrStatusFilter" data-change="renderObligationRequests" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal">
+                                    <option value="ALL">All statuses</option>
+                                    <option value="PENDING">Pending review</option>
+                                    <option value="APPROVED">Approved</option>
+                                    <option value="DISBURSED">Disbursed</option>
+                                    <option value="REJECTED">Rejected</option>
+                                </select>
+                            </label>
+                            <div id="obrSummaryBadge" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700">0 total requests</div>
+                        </div>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full min-w-[960px] border-separate border-spacing-0 text-left text-xs">
+                            <thead class="border-b border-slate-200 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600">
+                                <tr><th class="p-3 text-left">ObR No. / Date</th><th class="p-3 text-left">Office / Payee</th><th class="p-3 text-left">AIP / Account Index</th><th class="p-3 text-right">Amount</th><th class="p-3 text-left">Status</th><th class="p-3 text-right">Actions</th></tr>
+                            </thead>
+                            <tbody id="obrRequestsBody" class="divide-y divide-slate-100 bg-white"></tbody>
+                        </table>
+                    </div>
+                    <div id="obrRequestsEmpty" class="hidden p-8 text-center text-xs text-slate-500">No ObR requests match this fiscal year and filter.</div>
+                </section>
+                <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    <div class="flex flex-col gap-3 border-b border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-800">AIP Obligation Requests</h3>
+                            <p id="cpdoDashboardFilterDescription" class="mt-1 text-xs text-slate-500">Filter by implementing office to view only that office’s AIP registers.</p>
+                        </div>
+                        <div class="grid w-full gap-3 sm:max-w-2xl sm:grid-cols-2">
+                            <label id="cpdoDashboardOfficeFilterLabel" class="text-xs font-medium text-slate-600">Implementing Office
+                                <select id="cpdoDashboardOfficeFilter" data-change="renderCpdoDashboard" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal">
+                                    <option value="ALL">All Offices</option>
+                                </select>
+                            </label>
+                            <label id="cpdoDashboardSearchLabel" class="text-xs font-medium text-slate-600">Search office AIPs
+                                <input id="cpdoDashboardSearch" type="search" data-input="renderCpdoDashboard" placeholder="AIP code or project" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-normal">
+                            </label>
+                        </div>
+                    </div>
+                    <div id="cpdoProjectCards" class="space-y-5 p-4"></div>
+                    <div id="cpdoDashboardEmpty" class="hidden p-8 text-center text-sm text-slate-500">No linked, approved AIP budgets match your search.</div>
+                </div>
+            </div>
+            <div id="cpdoRegisterEditor" class="hidden space-y-4">
+                <div class="rounded-2xl bg-gradient-to-r from-brand-900 to-brand-700 p-5 text-white shadow-lg">
+                    <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div>
+                            <button data-action="closeCpdoRegister" class="mb-3 text-xs font-semibold text-brand-200 transition hover:text-white"><i class="fa-solid fa-arrow-left mr-1"></i>All obligation registers</button>
+                            <h3 class="text-xl font-bold">Project Obligation Request</h3>
+                            <p id="cpdoRegisterProject" class="mt-1 max-w-3xl text-sm text-slate-300"></p>
+                        </div>
+                        <div id="cpdoReadOnlyBadge" class="hidden shrink-0 rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-sm font-semibold text-brand-100"><i class="fa-solid fa-eye mr-2"></i>View only</div>
+                        <button id="saveCpdoRegister" type="button" data-action="saveCpdoRegister" class="shrink-0 rounded-lg border border-white/25 bg-white/15 px-5 py-2.5 text-sm font-bold text-white shadow transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-60"><i class="fa-solid fa-floppy-disk mr-2"></i>Save Register</button>
+                    </div>
+                </div>
+                <div id="cpdoRegisterHelp" class="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs leading-relaxed text-blue-900">
+                    Add account indexes and dated obligation entries. Existing Add/Less adjustments remain included in appropriation and balance calculations, but are not editable here.
+                </div>
+                <p id="cpdoRegisterValidation" class="hidden rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900" role="alert"></p>
+                <div id="cpdoRegisterSummary" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"></div>
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <h4 class="text-sm font-bold text-slate-800">Appropriation Indexes</h4>
+                        <p class="text-xs text-slate-500">Account code, expense name, fund category, and base appropriation.</p>
+                    </div>
+                    <button id="addCpdoIndex" type="button" data-action="addCpdoIndex" class="rounded-lg border border-brand-300 px-4 py-2 text-xs font-semibold text-brand-700 transition hover:bg-brand-50">
+                        <i class="fa-solid fa-plus mr-1"></i>Add appropriation index
+                    </button>
+                </div>
+                <div id="cpdoIndexCards" class="space-y-4"></div>
+                <div id="cpdoRegisterEmpty" class="hidden rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+                    <i class="fa-solid fa-list-check mb-3 block text-2xl text-slate-300"></i>
+                    No appropriation indexes have been added for this AIP.
+                </div>
+                <div class="flex justify-end">
+                    <button id="saveCpdoRegisterFooter" type="button" data-action="saveCpdoRegister" class="rounded-lg bg-brand-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700"><i class="fa-solid fa-floppy-disk mr-2"></i>Save Register</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- The landing panel for an account that administers accounts and the audit trail only.
+             It is a view of its own so the shell never shows a program the role cannot read. -->
+        <section id="adminLandingView" class="hidden space-y-5" aria-labelledby="adminLandingTitle">
+            <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+                <h2 id="adminLandingTitle" class="text-lg font-bold text-slate-800">System administration</h2>
+                <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-600">This account administers user accounts and reads the audit trail. The program itself — the AIP matrix, budgets, obligation requests and reports — belongs to the planning, budget, monitoring and encoder roles.</p>
+                <div class="mt-5 flex flex-wrap gap-2">
+                    <button type="button" data-action="openUsersModal" class="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#1c2a4a] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#16223c]"><i class="fa-solid fa-users-gear" aria-hidden="true"></i>Manage users</button>
+                    <button type="button" data-action="openAuditModal" class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"><i class="fa-solid fa-list-check" aria-hidden="true"></i>Open audit trail</button>
+                </div>
+            </div>
+        </section>
+
+        <div id="ledgerDashboardView" class="space-y-6">
+        <!-- Financial & Climate Summary Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <!-- Card 1: Total AIP Investment -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 hover:shadow-md transition">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total AIP Budget</p>
+                        <h3 id="metricTotalBudget" class="text-xl font-bold text-slate-900 mt-1">₱0.00</h3>
+                        <p class="text-[11px] text-slate-500 mt-1"><span id="metricPostedCount" class="font-bold text-brand-600">0</span> Approved / Posted PPAs</p>
+                    </div>
+                    <div class="p-2.5 bg-emerald-50 rounded-lg text-emerald-600">
+                        <i class="fa-solid fa-coins text-lg"></i>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Card 2: Financial Breakdown (PS/MOOE/FE/CO) -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 hover:shadow-md transition">
+                <div class="flex justify-between items-start">
+                    <div class="w-full">
+                        <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Expenditure Split</p>
+                        <div class="grid grid-cols-2 gap-x-2 gap-y-1 mt-2 text-xs">
+                            <div><span class="text-slate-400">PS:</span> <span id="metricPS" class="font-medium text-slate-700">₱0</span></div>
+                            <div><span class="text-slate-400">MOOE:</span> <span id="metricMOOE" class="font-medium text-slate-700">₱0</span></div>
+                            <div><span class="text-slate-400">FE:</span> <span id="metricFE" class="font-medium text-slate-700">₱0</span></div>
+                            <div><span class="text-slate-400">CO:</span> <span id="metricCO" class="font-medium text-slate-700">₱0</span></div>
+                        </div>
+                    </div>
+                    <div class="p-2.5 bg-blue-50 rounded-lg text-blue-600 ml-2">
+                        <i class="fa-solid fa-chart-pie text-lg"></i>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Card 3: Climate Change Total Expenditure -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 hover:shadow-md transition">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Climate Expenditure</p>
+                        <h3 id="metricCCTotal" class="text-xl font-bold text-teal-700 mt-1">₱0.00</h3>
+                        <div class="flex items-center space-x-3 text-[11px] text-slate-500 mt-1">
+                            <span title="Adaptation"><i class="fa-solid fa-shield-virus text-teal-600"></i> Adapt: <span id="metricCCAdapt" class="font-semibold text-slate-700">₱0</span></span>
+                            <span title="Mitigation"><i class="fa-solid fa-leaf text-emerald-600"></i> Mitig: <span id="metricCCMitig" class="font-semibold text-slate-700">₱0</span></span>
+                        </div>
+                    </div>
+                    <div class="p-2.5 bg-teal-50 rounded-lg text-teal-600">
+                        <i class="fa-solid fa-cloud-sun-rain text-lg"></i>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Card 4: CC Tagging Coverage % -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 hover:shadow-md transition">
+                <div class="flex justify-between items-start">
+                    <div class="w-full">
+                        <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">CC Tagging Ratio</p>
+                        <div class="flex items-baseline space-x-2 mt-1">
+                            <h3 id="metricCCPercent" class="text-xl font-bold text-slate-900">0.0%</h3>
+                            <span class="text-xs text-slate-500">of total budget</span>
+                        </div>
+                        <div class="w-full bg-slate-100 h-2 rounded-full mt-2.5 overflow-hidden">
+                            <div id="metricProgressBar" class="bg-teal-600 h-2 rounded-full" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div class="p-2.5 bg-amber-50 rounded-lg text-amber-600 ml-2">
+                        <i class="fa-solid fa-percent text-lg"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <section aria-labelledby="visualReportTitle" class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
+            <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h2 id="visualReportTitle" class="text-sm font-bold text-slate-800">Budget and project overview</h2>
+                    <p class="text-xs text-slate-500">Posted budget by expenditure type and current project status.</p>
+                </div>
+                <span class="text-[11px] text-slate-400">Updates with ledger changes</span>
+            </div>
+            <div class="mt-4 grid grid-cols-1 gap-5 md:grid-cols-2 md:divide-x md:divide-slate-200">
+                <div class="min-w-0 md:pr-5">
+                    <h3 class="text-xs font-semibold text-slate-600">Posted budget allocation</h3>
+                    <div class="relative mt-2 h-56 sm:h-64"><canvas id="allocationChart" role="img" aria-label="Doughnut chart of posted budget by PS, MOOE, FE, and CO"></canvas></div>
+                </div>
+                <div class="min-w-0 md:pl-5">
+                    <h3 class="text-xs font-semibold text-slate-600">Projects by status</h3>
+                    <div class="relative mt-2 h-56 sm:h-64"><canvas id="statusChart" role="img" aria-label="Bar chart of AIP project counts by status"></canvas></div>
+                </div>
+            </div>
+        </section>
+
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-4">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <!-- Search Box -->
+                <div class="relative flex-1">
+                    <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm"></i>
+                    <input type="text" id="searchInput" data-input="applyFilters" placeholder="Search AIP Ref Code, PPA title, or department..." class="w-full pl-10 pr-4 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-brand-600 focus:border-brand-600 focus:outline-none">
+                </div>
+
+                <!-- Action Controls -->
+                <div class="flex items-center space-x-2 flex-wrap gap-y-2">
+                    <!-- The empty argument is the handler's "new entry" default; without it the button
+                         itself arrives as the entry id and the form opens in its edit shape. -->
+                    <button id="btnAddNew" data-action="openFormModal" data-arg="" class="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center space-x-2 shadow-sm transition">
+                        <i class="fa-solid fa-plus"></i>
+                        <span>New AIP Entry</span>
+                    </button>
+                    
+                    <button data-action="exportToCSV" data-arg="csv" title="Export all projects matching the selected filters, across all pages" class="bg-slate-800 hover:bg-slate-900 text-white px-3.5 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 shadow-sm transition">
+                        <i class="fa-solid fa-file-csv text-emerald-400"></i>
+                        <span><span id="exportCsvLabel">Export Filtered CSV</span> (<span id="exportCsvCount">0</span>)</span>
+                    </button>
+                    <button data-action="exportToXlsx" title="Export projects matching the selected filters as a formatted Excel workbook" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-800">
+                        <i class="fa-solid fa-file-excel mr-1.5"></i>Export Filtered XLSX
+                    </button>
+                    <button data-action="exportAipXlsx" title="Export the fiscal-year AIP matrix to an Excel workbook" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-emerald-800"><i class="fa-solid fa-file-excel mr-1.5"></i>Export AIP (.xlsx)</button>
+                </div>
+            </div>
+
+            <!-- Filter Row -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 text-xs">
+                <div>
+                    <label class="block font-medium text-slate-600 mb-1">Status</label>
+                    <select id="filterStatus" data-change="applyFilters" class="w-full border border-slate-300 rounded-lg p-2 focus:ring-1 focus:ring-brand-600 focus:outline-none bg-slate-50">
+                        <option value="ALL">All Statuses</option>
+                        <option value="DRAFT">Draft</option>
+                        <option value="PENDING">Pending Approval</option>
+                        <option value="POSTED">Posted / Approved</option>
+                        <option value="REJECTED">Rejected</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block font-medium text-slate-600 mb-1">Office/Department</label>
+                    <select id="filterDepartment" data-change="applyFilters" class="w-full border border-slate-300 rounded-lg p-2 focus:ring-1 focus:ring-brand-600 focus:outline-none bg-slate-50">
+                        <option value="ALL">All Departments</option>
+                        <!-- Dynamic department options -->
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block font-medium text-slate-600 mb-1">Funding Source</label>
+                    <select id="filterFunding" data-change="applyFilters" class="w-full border border-slate-300 rounded-lg p-2 focus:ring-1 focus:ring-brand-600 focus:outline-none bg-slate-50">
+                        <option value="ALL">All Funding Sources</option>
+                        <!-- Dynamic funding options -->
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block font-medium text-slate-600 mb-1">Climate Tag</label>
+                    <select id="filterClimate" data-change="applyFilters" class="w-full border border-slate-300 rounded-lg p-2 focus:ring-1 focus:ring-brand-600 focus:outline-none bg-slate-50">
+                        <option value="ALL">All Types</option>
+                        <option value="ADAPTATION">Adaptation Only</option>
+                        <option value="MITIGATION">Mitigation Only</option>
+                        <option value="BOTH">Both Adapt & Mitig</option>
+                        <option value="NONE">Non-Climate</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- AIP Standard Master Ledger Table -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
+                <h3 class="text-sm font-bold text-slate-700 uppercase tracking-wider flex items-center space-x-2">
+                    <i class="fa-solid fa-table-list text-brand-600"></i>
+                    <span>AIP Matrix</span>
+                </h3>
+                <div class="flex items-center gap-2">
+                    <button id="clearActiveAips" type="button" data-action="clearActiveAips" class="hidden rounded-lg border border-red-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-red-700 transition hover:bg-red-50">
+                        <i class="fa-solid fa-trash-can mr-1"></i>Clear active FY AIPs
+                    </button>
+                    <span id="recordCountBadge" class="text-xs bg-slate-200 text-slate-700 px-2.5 py-0.5 rounded-full font-medium">0 Entries</span>
+                </div>
+            </div>
+
+            <!-- Scrollable Table Container -->
+            <div class="overflow-x-auto custom-scrollbar max-h-[580px]">
+                <table class="w-full text-left border-collapse text-xs">
+                    <!-- Table Header mapping exactly to standard AIP fields (1) to (15) -->
+                    <thead class="bg-slate-100 text-slate-700 font-bold sticky top-0 z-10 shadow-sm border-b border-slate-300 uppercase">
+                        <tr>
+                            <th class="p-2.5 border-r border-slate-300 text-center bg-slate-200 min-w-[70px]">Actions</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[100px]">Status</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[130px]">(1) AIP Ref Code</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[220px]">(2) Programs, Projects & Activities</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[160px]">(3) Office / Dept</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[95px] text-center">(4) Start Date</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[95px] text-center">(5) Completion</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[180px]">(6) Expected Outputs</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[120px]">(7) Fund Source</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-slate-200/60">(8) PS (₱)</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-slate-200/60">(9) MOOE (₱)</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-slate-200/60">(10) FE (₱)</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-slate-200/60">(11) CO (₱)</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[130px] text-right bg-emerald-100/70 font-black text-emerald-900">(12) Total (8+9+10+11)</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-teal-50/70 text-teal-800">(13) CC Adaptation</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-right bg-teal-50/70 text-teal-800">(14) CC Mitigation</th>
+                            <th class="p-2.5 border-r border-slate-300 min-w-[110px] text-center">(15) CC Typology</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ledgerTableBody" class="divide-y divide-slate-200 bg-white">
+                        <!-- Dynamic Rows Injected Here -->
+                    </tbody>
+                </table>
+            </div>
+            
+            <div id="emptyState" class="hidden p-8 text-center text-slate-500">
+                <i class="fa-solid fa-folder-open text-4xl text-slate-300 mb-2"></i>
+                <p class="font-medium">No projects match these filters.</p>
+            </div>
+            <div class="flex flex-col gap-2 border-t border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <span id="ledgerPageStatus" class="text-xs text-slate-500">Loading projects...</span>
+                <div class="flex items-center gap-2">
+                    <button id="ledgerPrevious" data-action="changeLedgerPage" data-arg="-1" class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"><i class="fa-solid fa-arrow-left mr-1"></i>Previous</button>
+                    <button id="ledgerNext" data-action="changeLedgerPage" data-arg="1" class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Next<i class="fa-solid fa-arrow-right ml-1"></i></button>
+                </div>
+            </div>
+        </div>
+        </div>
+
+        <!-- Review Inbox: submissions in review, with their thread and decision -->
+        <section id="reviewInboxView" class="hidden space-y-5" aria-labelledby="reviewInboxTitle">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h2 id="reviewInboxTitle" class="text-lg font-bold text-slate-900">Review Inbox</h2>
+                    <p id="reviewInboxSubtitle" class="text-xs text-slate-500">Submitted projects awaiting a decision, with the full review thread.</p>
+                </div>
+                <button data-action="renderReviewInbox" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"><i class="fa-solid fa-rotate mr-1.5"></i>Refresh</button>
+            </div>
+            <div id="reviewInboxRows" class="space-y-4"></div>
+            <div id="reviewInboxEmpty" class="hidden rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+                <i class="fa-solid fa-circle-check mb-3 block text-2xl text-emerald-400"></i>
+                No submissions are waiting for review.
+            </div>
+        </section>
+
+        <!-- Reports hub: printable reports and matching CSV exports -->
+        <section id="reportsView" class="hidden space-y-5" aria-labelledby="reportsTitle">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h2 id="reportsTitle" class="text-lg font-bold text-slate-900">Reports</h2>
+                    <p class="text-xs text-slate-500">Posted records only, scoped to the selected fiscal year and your office. Print to PDF or export CSV.</p>
+                </div>
+            </div>
+            <div id="reportCards" class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"></div>
+            <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div class="flex flex-col gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <h3 id="reportTitle" class="text-sm font-bold text-slate-800">Select a report</h3>
+                        <p id="reportMeta" class="text-[11px] text-slate-500">Choose one of the reports above.</p>
+                    </div>
+                    <div class="flex flex-wrap items-end gap-2">
+                        <!-- The comparison reads two years, so it asks for the second one here. Only
+                             the comparison ever shows these two controls; every other report is
+                             one year and one grouping wide. -->
+                        <label id="reportCompareWrap" class="hidden text-[11px] font-medium text-slate-600">
+                            Compare with
+                            <select id="reportCompareYear" data-change="renderReport" class="mt-1 block w-[11rem] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-1 focus:ring-brand-600"></select>
+                        </label>
+                        <label id="reportGroupWrap" class="hidden text-[11px] font-medium text-slate-600">
+                            Group by
+                            <select id="reportGroup" data-change="renderReport" class="mt-1 block w-[11rem] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-1 focus:ring-brand-600"></select>
+                        </label>
+                        <label id="reportOfficeFilterWrap" class="hidden text-[11px] font-medium text-slate-600">
+                            Implementing office
+                            <select id="reportOfficeFilter" data-change="renderReport" class="mt-1 block w-[18rem] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-1 focus:ring-brand-600"></select>
+                        </label>
+                        <button id="btnReportPrint" data-action="printReport" disabled class="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><i class="fa-solid fa-print mr-1.5"></i>Printable report</button>
+                        <button id="btnReportCsv" data-action="exportReportCSV" disabled class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"><i class="fa-solid fa-file-csv mr-1.5 text-emerald-600"></i>Export CSV</button>
+                        <button id="btnReportXlsx" data-action="exportReportXlsx" disabled class="rounded-lg border border-emerald-300 bg-white px-3.5 py-2 text-xs font-medium text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"><i class="fa-solid fa-file-excel mr-1.5"></i>Export XLSX</button>
+                        <button data-action="renderReport" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"><i class="fa-solid fa-rotate mr-1.5"></i>Refresh</button>
+                    </div>
+                </div>
+                <div class="max-h-[65vh] overflow-auto custom-scrollbar">
+                    <table class="w-full min-w-[900px] border-collapse text-left text-xs">
+                        <thead id="reportHead" class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600"></thead>
+                        <tbody id="reportRows" class="divide-y divide-slate-200"></tbody>
+                        <tfoot id="reportTotals" class="border-t-2 border-slate-300 bg-slate-100 font-bold"></tfoot>
+                    </table>
+                </div>
+                <div id="reportEmpty" class="hidden p-8 text-center text-sm text-slate-500">Choose a report to display it here.</div>
+            </div>
+        </section>
+
+        <section id="analyticsView" class="hidden space-y-5" aria-labelledby="analyticsTitle">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h2 id="analyticsTitle" class="text-lg font-bold text-slate-900">Analytics &amp; Exceptions</h2>
+                    <p id="analyticsScopeNote" class="text-xs text-slate-500">Over-obligation, idle funds, financial/physical gaps and spending without progress for every posted AIP.</p>
+                </div>
+                <div class="flex flex-wrap items-end gap-2">
+                    <label id="analyticsOfficeFilterWrap" class="hidden text-[11px] font-medium text-slate-600">
+                        Implementing office
+                        <select id="analyticsOfficeFilter" data-change="renderAnalytics" class="mt-1 block w-[22rem] max-w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-1 focus:ring-brand-600"></select>
+                    </label>
+                    <span id="analyticsScopeBadge" class="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-600">
+                        <i class="fa-solid fa-lock text-[9px] text-slate-400"></i>
+                        <span id="analyticsScopeText"></span>
+                    </span>
+                    <button data-action="exportAnalyticsCSV" data-arg="csv" class="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-slate-900"><i class="fa-solid fa-file-csv mr-1.5 text-emerald-400"></i>Export exceptions</button>
+                    <button data-action="exportAnalyticsXlsx" class="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-emerald-800"><i class="fa-solid fa-file-excel mr-1.5"></i>Export XLSX</button>
+                    <button data-action="renderAnalytics" class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"><i class="fa-solid fa-rotate mr-1.5"></i>Refresh</button>
+                </div>
+            </div>
+            <div id="analyticsKpis" class="grid grid-cols-2 gap-3 lg:grid-cols-4"></div>
+            <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div class="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-800">Flagged PPAs</h3>
+                        <p id="analyticsUpdated" class="text-[11px] text-slate-500">Not loaded yet.</p>
+                    </div>
+                    <span id="analyticsCount" class="text-[11px] text-slate-500">0 flagged</span>
+                </div>
+                <div class="max-h-[60vh] overflow-auto custom-scrollbar">
+                    <table class="w-full min-w-[1050px] border-collapse text-left text-xs">
+                        <thead class="sticky top-0 z-10 border-b border-slate-300 bg-slate-100 text-[10px] uppercase tracking-wide text-slate-600">
+                            <tr>
+                                <th class="border-r border-slate-200 p-2.5">AIP / PPA</th>
+                                <th class="border-r border-slate-200 p-2.5">Office</th>
+                                <th class="border-r border-slate-200 p-2.5 text-right">Appropriation</th>
+                                <th class="border-r border-slate-200 p-2.5 text-right">Released</th>
+                                <th class="border-r border-slate-200 p-2.5 text-right">Obligated</th>
+                                <th class="border-r border-slate-200 p-2.5 text-right">Utilization</th>
+                                <th class="border-r border-slate-200 p-2.5 text-right">Progress</th>
+                                <th class="p-2.5">Exceptions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="analyticsRows" class="divide-y divide-slate-200"></tbody>
+                    </table>
+                </div>
+                <div id="analyticsEmpty" class="hidden p-8 text-center text-sm text-slate-500">No exceptions found for the posted AIPs.</div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Bulk CSV Import Modal -->
+    <div id="importModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+        <section role="dialog" aria-modal="true" aria-labelledby="importModalTitle" class="max-h-[92vh] w-full max-w-3xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div class="flex items-center justify-between bg-slate-900 px-6 py-4 text-white">
+                <div>
+                    <h3 id="importModalTitle" class="text-base font-bold">Bulk import</h3>
+                    <p class="mt-1 text-xs text-slate-300">Preview an AIP/PPA, budget, or PPA monitoring import. Nothing is written until you commit.</p>
+                </div>
+                <button type="button" data-action="closeImportModal" aria-label="Close import" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="max-h-[calc(92vh-72px)] space-y-4 overflow-y-auto p-5">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <label class="text-xs font-semibold text-slate-700">Record type
+                        <select id="importKind" data-change="onImportKindChange" class="mt-1 w-full rounded border border-slate-300 p-2 text-sm font-normal">
+                            <option value="aip">AIP / PPA entries</option>
+                            <option value="budget">Executive budget entries</option>
+                            <option value="monitoring">PPA Monitoring</option>
+                        </select>
+                    </label>
+                    <label class="text-xs font-semibold text-slate-700"><span id="importFileLabel">CSV or Excel file</span>
+                        <input id="importFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-change="onImportFileChange" class="mt-1 w-full rounded border border-slate-300 p-1.5 text-xs font-normal">
+                    </label>
+                </div>
+                <div id="importApprovalOption" class="hidden rounded border border-amber-200 bg-amber-50 p-3">
+                    <label class="flex items-start gap-2 text-xs font-semibold text-slate-800">
+                        <input id="importAlreadyApproved" type="checkbox" data-change="onImportApprovalChange" class="mt-0.5">
+                        <span>Mark new AIP entries as already approved (POSTED)</span>
+                    </label>
+                    <p class="ml-6 mt-1 text-[11px] leading-relaxed text-amber-900">Use this only when these entries were approved outside the system. This records your account as the approver and allows posting without a quarterly budget plan. Existing matching entries keep their current status.</p>
+                </div>
+                <div id="importDuplicateOption" class="hidden rounded border border-slate-200 bg-slate-50 p-3">
+                    <label class="text-xs font-semibold text-slate-700">Duplicate reference codes
+                        <select id="importDuplicateMode" data-change="onImportDuplicateModeChange" class="mt-1 w-full rounded border border-slate-300 p-2 text-sm font-normal">
+                            <option value="skip">Skip duplicate rows (default)</option>
+                        </select>
+                    </label>
+                    <p class="mt-1 text-[11px] leading-relaxed text-slate-600">A row is a duplicate when its AIP reference code is already used in this fiscal year or appears twice in the file. Skipped rows are listed after the import.</p>
+                </div>
+                <p id="importHelp" class="rounded border border-blue-200 bg-blue-50 p-3 text-[11px] leading-relaxed text-blue-900"></p>
+                <p id="importError" class="hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800" role="alert"></p>
+                <div id="importPreview" class="hidden space-y-3">
+                    <div id="importSummary" class="grid gap-2 sm:grid-cols-4"></div>
+                    <label class="flex items-center gap-2 text-xs font-semibold text-slate-700">Show
+                        <select id="importRowFilter" data-change="filterImportRows" class="rounded border border-slate-300 px-2 py-1 font-normal">
+                            <option value="issues">Warnings and errors</option>
+                            <option value="warnings">Warnings only</option>
+                            <option value="errors">Errors only</option>
+                            <option value="all">All rows</option>
+                        </select>
+                    </label>
+                    <div class="max-h-[40vh] overflow-auto custom-scrollbar rounded border border-slate-200">
+                        <table class="w-full text-left text-xs">
+                            <thead class="sticky top-0 bg-slate-100 text-slate-600"><tr><th class="p-2">Line</th><th class="p-2">Status</th><th class="p-2">Notes</th><th class="p-2">Action</th></tr></thead>
+                            <tbody id="importRows" class="divide-y divide-slate-100"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+                    <button type="button" data-action="closeImportModal" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50">Cancel</button>
+                    <button type="button" data-action="previewImport" class="rounded-lg border border-brand-300 px-4 py-2 text-xs font-semibold text-brand-700 transition hover:bg-brand-50">Preview</button>
+                    <button type="button" id="importCommit" data-action="commitImport" disabled class="rounded-lg bg-brand-600 px-5 py-2 text-xs font-bold text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50">Commit import</button>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- Fiscal years: the year on screen, and what an administrator may do to it. Opening a year
+         the ledger has never held, freezing a finished one, making a year active and carrying a
+         program forward are acts done a few times a year, so they sit behind this one dialog
+         instead of occupying the header as permanent buttons. -->
+    <div id="fiscalYearModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+        <section role="dialog" aria-modal="true" aria-labelledby="fiscalYearModalTitle" class="max-h-[92vh] w-full max-w-2xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div class="flex items-start justify-between bg-slate-900 px-6 py-4 text-white">
+                <div>
+                    <h3 id="fiscalYearModalTitle" class="text-base font-bold">Fiscal years</h3>
+                    <p class="mt-1 text-xs text-slate-300">Open next year's program, freeze a finished one, or start it from the year that ended.</p>
+                </div>
+                <button type="button" data-action="closeFiscalYearModal" aria-label="Close fiscal years" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="max-h-[calc(92vh-148px)] space-y-4 overflow-y-auto p-5 custom-scrollbar">
+                <!-- The year the picker is on. The freeze is the store's decision; this only says so first. -->
+                <div class="rounded-lg border border-slate-200 p-4">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <p class="text-xs font-semibold text-slate-700">Year on screen</p>
+                            <p id="fiscalYearModalYear" class="mt-1 text-sm font-bold text-slate-900">FY —</p>
+                            <p id="fiscalYearModalState" class="mt-1 text-[11px] leading-relaxed text-slate-500"></p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button id="btnSetActiveYear" data-action="setActiveFiscalYear" title="Open this fiscal year and make it the default" class="hidden items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100">
+                                <i class="fa-solid fa-crown text-[10px]" aria-hidden="true"></i>Make active
+                            </button>
+                            <button id="btnFiscalYearStatus" data-action="toggleFiscalYearStatus" title="Close this fiscal year" class="hidden items-center justify-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 transition hover:bg-rose-100">
+                                <i id="fiscalYearStatusIcon" class="fa-solid fa-lock text-[10px]" aria-hidden="true"></i><span id="fiscalYearStatusLabel">Close year</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Opening a year the ledger has never held: the server creates the row and makes it active. -->
+                <div class="rounded-lg border border-slate-200 p-4">
+                    <p class="text-xs font-semibold text-slate-700">Open a year the ledger does not hold yet</p>
+                    <p class="mt-1 text-[11px] leading-relaxed text-slate-500">The year is created empty and becomes the active one, so next year's program is one form away rather than a database edit.</p>
+                    <form id="fiscalYearOpenWrap" data-submit="openFiscalYear" class="mt-3 flex flex-wrap items-end gap-2">
+                        <label class="text-[11px] font-semibold text-slate-600" for="fiscalYearOpenInput">Fiscal year
+                            <input type="number" id="fiscalYearOpenInput" min="2000" max="2100" step="1" placeholder="2027" class="mt-1 block w-28 rounded border border-slate-300 p-2 text-sm font-normal text-slate-800">
+                        </label>
+                        <button type="submit" class="rounded-lg border border-brand-300 px-4 py-2 text-xs font-semibold text-brand-700 transition hover:bg-brand-50">Open year</button>
+                    </form>
+                </div>
+
+                <!-- Carrying a finished year's program forward is what starts the next year's AIP:
+                     the posted rows become drafts the offices adjust, instead of every planner
+                     retyping last year's projects. -->
+                <div class="rounded-lg border border-slate-200 p-4">
+                    <p class="text-xs font-semibold text-slate-700">Start it from a finished year</p>
+                    <p class="mt-1 text-[11px] leading-relaxed text-slate-500">The posted AIPs of the year on screen become drafts in the next year, for their own office to adjust.</p>
+                    <button id="btnCarryForward" data-action="openCarryForwardModal" title="Carry this year's posted program into the next year as drafts" class="mt-3 hidden items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 transition hover:bg-sky-100">
+                        <i class="fa-solid fa-forward text-[10px]" aria-hidden="true"></i><span>Carry forward</span>
+                    </button>
+                </div>
+            </div>
+            <div class="flex justify-end border-t border-slate-200 bg-slate-50 p-4">
+                <button type="button" data-action="closeFiscalYearModal" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100">Close</button>
+            </div>
+        </section>
+    </div>
+
+    <!-- Carry Forward Modal: a finished year's posted program becomes the next year's drafts. -->
+    <div id="carryForwardModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+        <section role="dialog" aria-modal="true" aria-labelledby="carryForwardTitle" class="max-h-[92vh] w-full max-w-xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div class="flex items-center justify-between bg-slate-900 px-6 py-4 text-white">
+                <div>
+                    <h3 id="carryForwardTitle" class="text-base font-bold">Carry the program forward</h3>
+                    <p class="mt-1 text-xs text-slate-300">The posted AIPs of one fiscal year become drafts in another.</p>
+                </div>
+                <button type="button" data-action="closeCarryForwardModal" aria-label="Close carry forward" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <form id="carryForwardForm" data-submit="commitCarryForward" class="max-h-[calc(92vh-80px)] space-y-4 overflow-y-auto p-5 custom-scrollbar">
+                <p class="rounded border border-blue-200 bg-blue-50 p-3 text-[11px] leading-relaxed text-blue-900">
+                    Every <strong>posted</strong> AIP of the year it comes from is copied into the target year as a <strong>draft</strong> for its own office to
+                    adjust: the title, schedule, outputs, amounts and quarterly plan travel, and the schedule is moved onto the new year. The review
+                    state, the approval, the remarks and the quarterly performance stay with the year that ended. A row the target year already holds is
+                    left alone, so carrying twice is safe.
+                </p>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <label class="text-xs font-semibold text-slate-700">From fiscal year
+                        <input id="carryForwardSource" type="text" readonly class="mt-1 w-full rounded border border-slate-200 bg-slate-50 p-2 text-sm font-normal text-slate-600">
+                    </label>
+                    <label class="text-xs font-semibold text-slate-700">Into fiscal year
+                        <input id="carryForwardTarget" type="number" min="1900" max="2999" step="1" required class="mt-1 w-full rounded border border-slate-300 p-2 text-sm font-normal">
+                    </label>
+                </div>
+                <p id="carryForwardError" class="hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800" role="alert"></p>
+                <div id="carryForwardResult" class="hidden space-y-3">
+                    <div id="carryForwardSummary" class="grid gap-2 sm:grid-cols-3"></div>
+                    <div id="carryForwardSkippedWrap" class="hidden max-h-48 overflow-auto custom-scrollbar rounded border border-slate-200">
+                        <table class="w-full text-left text-xs">
+                            <thead class="sticky top-0 bg-slate-100 text-slate-600"><tr><th class="p-2">Reference</th><th class="p-2">Not carried</th></tr></thead>
+                            <tbody id="carryForwardSkipped" class="divide-y divide-slate-100"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+                    <button type="button" data-action="closeCarryForwardModal" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50">Close</button>
+                    <button type="submit" id="carryForwardSubmit" class="rounded-lg bg-brand-600 px-5 py-2 text-xs font-bold text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50">Carry forward</button>
+                </div>
+            </form>
+        </section>
+    </div>
+
+    <!-- Change Password Modal -->
+    <div id="changePasswordModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+        <section role="dialog" aria-modal="true" aria-labelledby="changePasswordTitle" class="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div class="flex items-center justify-between bg-slate-900 px-6 py-4 text-white">
+                <div>
+                    <h3 id="changePasswordTitle" class="text-base font-bold">Change password</h3>
+                    <p id="changePasswordHint" class="mt-1 text-xs text-slate-300">Use 12+ characters with upper case, lower case, a number and a symbol.</p>
+                </div>
+                <button type="button" data-action="closeChangePasswordModal" aria-label="Close password dialog" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <form id="changePasswordForm" class="space-y-4 p-5">
+                <!-- A temporary password is issued by someone else and is easy to mistype, so each field
+                     is shown with a reveal control: the toggle owns the field named by data-arg and the
+                     dispatcher routes it like every other control. -->
+                <label class="block text-xs font-semibold text-slate-700">Current password
+                    <span class="relative mt-1 block">
+                        <input id="changePasswordCurrent" type="password" required autocomplete="current-password" class="w-full rounded border border-slate-300 p-2 pr-10 text-sm font-normal">
+                        <button type="button" data-action="togglePasswordVisibility" data-arg="changePasswordCurrent" aria-label="Show current password" aria-pressed="false" class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 transition hover:text-slate-700"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
+                    </span>
+                </label>
+                <label class="block text-xs font-semibold text-slate-700">New password
+                    <span class="relative mt-1 block">
+                        <input id="changePasswordNew" type="password" required minlength="12" autocomplete="new-password" class="w-full rounded border border-slate-300 p-2 pr-10 text-sm font-normal">
+                        <button type="button" data-action="togglePasswordVisibility" data-arg="changePasswordNew" aria-label="Show new password" aria-pressed="false" class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 transition hover:text-slate-700"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
+                    </span>
+                </label>
+                <!-- The server's password policy, checked as the new password is typed. The rows are
+                     painted by renderPasswordPolicy() from the same rules validate_password_policy()
+                     enforces, so a requirement shown unmet is one the server would refuse. -->
+                <ul id="changePasswordPolicy" aria-label="Password requirements" class="space-y-1 rounded border border-slate-200 bg-slate-50 p-2 text-[11px]"></ul>
+                <label class="block text-xs font-semibold text-slate-700">Confirm new password
+                    <span class="relative mt-1 block">
+                        <input id="changePasswordConfirm" type="password" required minlength="12" autocomplete="new-password" class="w-full rounded border border-slate-300 p-2 pr-10 text-sm font-normal">
+                        <button type="button" data-action="togglePasswordVisibility" data-arg="changePasswordConfirm" aria-label="Show confirm new password" aria-pressed="false" class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 transition hover:text-slate-700"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
+                    </span>
+                </label>
+                <p id="changePasswordError" class="hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800" role="alert"></p>
+                <div class="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                    <button type="button" data-action="closeChangePasswordModal" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50">Cancel</button>
+                    <button type="submit" class="rounded-lg bg-brand-600 px-5 py-2 text-xs font-bold text-white transition hover:bg-brand-700">Update password</button>
+                </div>
+            </form>
+        </section>
+    </div>
+
+    <!-- Form Modal for Creating/Editing Entries -->
+    <div id="formModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+            <!-- Modal Header -->
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div class="flex items-center space-x-2">
+                    <i class="fa-solid fa-pen-to-square text-brand-600"></i>
+                    <h3 id="modalTitle" class="font-bold text-base">New AIP Project Entry</h3>
+                </div>
+                <button data-action="closeFormModal" class="text-slate-400 hover:text-white transition text-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <!-- Modal Form Body -->
+            <form id="aipForm" data-submit="handleFormSubmit" class="flex-1 overflow-y-auto p-6 space-y-6 text-xs custom-scrollbar">
+                <input type="hidden" id="entryId">
+
+                <!-- Guided-form header: progress and draft state. The form-led workflow is the
+                     primary encoder experience, so its completeness is visible at a glance. -->
+                <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Form progress</p>
+                            <p id="formProgressLabel" class="text-xs text-slate-600">0% complete</p>
+                        </div>
+                        <p id="formDraftStatus" class="text-[11px] text-slate-400">Drafts are kept in this browser.</p>
+                    </div>
+                    <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div id="formProgressBar" class="h-2 rounded-full bg-brand-600 transition-all" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <!-- Section 1: AIP Administrative Metadata -->
+                <div id="formSection1" data-form-section="1">
+                    <h4 class="font-bold text-slate-800 border-b border-slate-200 pb-1 mb-3 flex items-center space-x-1.5 text-xs uppercase tracking-wide">
+                        <span class="bg-slate-200 text-slate-700 rounded h-4 w-4 inline-flex items-center justify-center text-[10px]">1</span>
+                        <span>General Project Information</span>
+                    </h4>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(1) AIP Reference Code (optional)</label>
+                            <input type="text" id="aipRefCode" placeholder="Leave blank for the next number" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none uppercase font-mono">
+                            <!-- Assigned on save, from the office's own sequence: a draft never reserves
+                                 or displays a number it has not been given. -->
+                            <p class="mt-1 text-[11px] leading-relaxed text-slate-500">AIP Reference — assigned on save, e.g. <span class="font-mono font-semibold text-slate-700">AIP-OCHO-0007</span>. Leave it blank to use the next number for the implementing office.</p>
+                        </div>
+
+                        <div class="md:col-span-2">
+                            <label class="block font-semibold text-slate-700 mb-1">(2) Program / Project / Activity Title *</label>
+                            <input type="text" id="ppaDescription" required placeholder="e.g. Construction of Slope Protection & Flood Mitigation Structures" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(3) Implementing Office / Dept *</label>
+                            <select id="officeDepartment" required class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500">
+                                <option value="">Choose the implementing office</option>
+                            </select>
+                            <span id="officeDepartmentHelp" class="text-[10px] text-slate-500">The implementing office decides which department encoder owns this entry.</span>
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(4) Schedule Start Date *</label>
+                            <input type="date" id="startDate" required class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(5) Completion Date *</label>
+                            <input type="date" id="completionDate" required class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div class="md:col-span-2">
+                            <label class="block font-semibold text-slate-700 mb-1">(6) Expected Outputs *</label>
+                            <input type="text" id="expectedOutputs" required placeholder="e.g. 250 linear meters of concrete drainage wall completed" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">Major Final Output (MFO)</label>
+                            <input type="text" id="majorFinalOutput" maxlength="500" placeholder="e.g. Planning and Monitoring Services" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div class="md:col-span-2">
+                            <label class="block font-semibold text-slate-700 mb-1">Performance Indicators (PIs)</label>
+                            <input type="text" id="performanceIndicators" maxlength="1000" placeholder="Measurable outcome or service indicator" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">Physical Output Unit</label>
+                            <input type="text" id="outputUnit" maxlength="40" placeholder="e.g. persons, km, reports" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(7) Funding Source *</label>
+                            <select id="fundingSource" required class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                                <option value="General Fund">General Fund</option>
+                                <option value="20% Development Fund">20% Development Fund</option>
+                                <option value="LDRRMF (5% Calamity)">LDRRMF (5% Calamity)</option>
+                                <option value="SEF (Special Education Fund)">SEF (Special Education Fund)</option>
+                                <option value="GAD Fund">GAD Fund</option>
+                                <option value="Other Special Purpose Appropriation">Other Special Purpose Appropriation</option>
+                                <option value="National Subsidy / Grant">National Subsidy / Grant</option>
+                                <option value="External Borrowings">External Borrowings</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section 2: Financial Allocation (PS, MOOE, FE, CO) -->
+                <div id="formSection2" data-form-section="2">
+                    <h4 class="font-bold text-slate-800 border-b border-slate-200 pb-1 mb-3 flex items-center space-x-1.5 text-xs uppercase tracking-wide">
+                        <span class="bg-slate-200 text-slate-700 rounded h-4 w-4 inline-flex items-center justify-center text-[10px]">2</span>
+                        <span>Financial Requirement Breakdown (Philippine Pesos)</span>
+                    </h4>
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(8) Personal Services (PS)</label>
+                            <input type="number" step="0.01" min="0" id="psAmount" value="0.00" data-input="calculateTotal" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(9) MOOE</label>
+                            <input type="number" step="0.01" min="0" id="mooeAmount" value="0.00" data-input="calculateTotal" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(10) Financial Expenses (FE)</label>
+                            <input type="number" step="0.01" min="0" id="feAmount" value="0.00" data-input="calculateTotal" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(11) Capital Outlay (CO)</label>
+                            <input type="number" step="0.01" min="0" id="coAmount" value="0.00" data-input="calculateTotal" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                        </div>
+                    </div>
+
+                    <!-- Computed Total Display -->
+                    <div class="mt-3 bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex justify-between items-center">
+                        <div>
+                            <span class="font-bold text-emerald-900 text-xs uppercase">(12) Total Investment Amount:</span>
+                            <p class="text-[11px] text-emerald-700">Auto-calculated sum of PS + MOOE + FE + CO</p>
+                        </div>
+                        <div id="totalAmountDisplay" class="text-xl font-black text-emerald-800 font-mono">
+                            ₱0.00
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section 3: Climate Change Tagging & Typology -->
+                <div id="formSection3" data-form-section="3">
+                    <h4 class="font-bold text-slate-800 border-b border-slate-200 pb-1 mb-3 flex items-center space-x-1.5 text-xs uppercase tracking-wide">
+                        <span class="bg-slate-200 text-slate-700 rounded h-4 w-4 inline-flex items-center justify-center text-[10px]">3</span>
+                        <span>Climate Change Tagging (CCC / DBM Tagging Framework)</span>
+                    </h4>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(13) CC Adaptation (₱)</label>
+                            <input type="number" step="0.01" min="0" id="ccAdaptation" value="0.00" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                            <span class="text-[10px] text-slate-500">Actions responding to climate impacts</span>
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(14) CC Mitigation (₱)</label>
+                            <input type="number" step="0.01" min="0" id="ccMitigation" value="0.00" class="w-full border border-slate-300 rounded p-2 text-right font-mono focus:ring-2 focus:ring-brand-600 focus:outline-none">
+                            <span class="text-[10px] text-slate-500">Actions reducing GHG emissions</span>
+                        </div>
+
+                        <div>
+                            <label class="block font-semibold text-slate-700 mb-1">(15) CC Typology Code</label>
+                            <input type="text" id="ccTypologyCode" placeholder="e.g. A.1.1.002 or M.2.3" class="w-full border border-slate-300 rounded p-2 focus:ring-2 focus:ring-brand-600 focus:outline-none font-mono uppercase">
+                            <span class="text-[10px] text-slate-500">Official CCC classification code</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section 4: Review thread (editing an existing entry) -->
+                <div id="formSection4" class="hidden">
+                    <h4 class="font-bold text-slate-800 border-b border-slate-200 pb-1 mb-3 flex items-center space-x-1.5 text-xs uppercase tracking-wide">
+                        <span class="bg-slate-200 text-slate-700 rounded h-4 w-4 inline-flex items-center justify-center text-[10px]">4</span>
+                        <span>Review history</span>
+                    </h4>
+                    <div id="reviewThread" class="space-y-2"></div>
+                    <div id="reviewThreadEmpty" class="hidden rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-[11px] text-slate-500">No review events recorded yet.</div>
+                    <div id="reviewCommentBox" class="mt-3 hidden">
+                        <label class="block text-[11px] font-semibold text-slate-700">Add a comment
+                            <textarea id="reviewCommentText" rows="2" maxlength="4000" class="mt-1 w-full rounded border border-slate-300 p-2 text-xs font-normal" placeholder="A note for the reviewer or the encoder..."></textarea>
+                        </label>
+                        <button type="button" data-action="submitReviewComment" class="mt-2 rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">Post comment</button>
+                    </div>
+                </div>
+
+                <!-- Pre-submission review summary -->
+                <div id="formReviewSummary" class="hidden rounded-lg border border-brand-200 bg-brand-50/60 p-3">
+                    <div class="flex items-center justify-between">
+                        <h4 class="text-xs font-bold uppercase tracking-wide text-brand-900">Review before you submit</h4>
+                        <button type="button" data-action="toggleReviewSummary" class="text-[11px] font-semibold text-brand-700 hover:underline">Hide</button>
+                    </div>
+                    <div id="formReviewSummaryBody" class="mt-2 grid gap-3 sm:grid-cols-2"></div>
+                </div>
+
+                <!-- Validation Warning Notice -->
+                <div id="formValidationError" class="hidden bg-red-50 border-l-4 border-red-500 p-3 rounded text-xs text-red-700 font-medium">
+                    <!-- Dynamic error text -->
+                </div>
+                <ul id="formFieldErrors" class="hidden list-disc space-y-1 rounded bg-red-50 px-6 py-3 text-xs text-red-700"></ul>
+
+                <!-- Modal Actions -->
+                <div class="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex gap-2">
+                        <button type="button" data-action="saveFormDraft" class="px-3 py-2 border border-slate-300 rounded-lg text-slate-700 font-medium hover:bg-slate-100 transition"><i class="fa-solid fa-bookmark mr-1"></i>Save draft</button>
+                        <button type="button" data-action="discardFormDraft" class="px-3 py-2 border border-slate-300 rounded-lg text-slate-500 font-medium hover:bg-slate-100 transition"><i class="fa-solid fa-eraser mr-1"></i>Discard draft</button>
+                    </div>
+                    <div class="flex justify-end space-x-3">
+                        <button type="button" data-action="closeFormModal" class="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-medium hover:bg-slate-100 transition">
+                            Cancel
+                        </button>
+                        <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white font-bold rounded-lg shadow transition flex items-center space-x-1.5">
+                            <i class="fa-solid fa-floppy-disk"></i>
+                            <span>Save Entry</span>
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="budgetPerformanceModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-7xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div>
+                    <h3 id="budgetPerformanceTitle" class="font-bold text-base">PPA Monitoring Form</h3>
+                    <p id="budgetPerformanceProject" class="text-xs text-slate-300 mt-1"></p>
+                </div>
+                <button type="button" data-action="closeBudgetPerformanceModal" aria-label="Close budget monitoring" class="text-slate-400 hover:text-white transition text-lg"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <form id="budgetPerformanceForm" class="flex min-h-0 flex-1 flex-col">
+                <div class="p-4 border-b border-slate-200">
+                    <p id="budgetPerformanceAccess" class="text-xs text-slate-500">Quarterly financial performance and supporting document status.</p>
+                    <p id="budgetPerformanceMfo" class="mt-2 text-xs font-semibold text-slate-700"></p>
+                    <p id="budgetPerformanceIndicators" class="mt-1 text-xs text-slate-500"></p>
+                </div>
+                <div class="flex-1 overflow-auto custom-scrollbar p-4">
+                    <section class="mb-6">
+                        <div class="mb-3">
+                            <h4 id="monitoringBudgetBasisTitle" class="text-sm font-bold text-slate-800">Annual Budget Amounts</h4>
+                            <p class="text-[11px] text-slate-500">AIP amounts come from the approved AIP. Annual budget amounts are read-only totals of linked Executive Budget entries. FE is retained as an additional system category.</p>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full min-w-[900px] text-left text-xs">
+                                <thead class="bg-slate-100 text-slate-700">
+                                    <tr>
+                                        <th class="p-2 border border-slate-200">Budget Basis</th>
+                                        <th class="p-2 border border-slate-200 text-right">Personal Services (PS)</th>
+                                        <th class="p-2 border border-slate-200 text-right">Maintenance and Other Operating Expenses (MOOE)</th>
+                                        <th class="p-2 border border-slate-200 text-right">Financial Expenses (FE)</th>
+                                        <th class="p-2 border border-slate-200 text-right">Capital Outlay (CO)</th>
+                                        <th class="p-2 border border-slate-200 text-right">Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <th id="monitoringAipBasisLabel" class="p-2 border border-slate-200 text-left">AIP Amount</th>
+                                        <td id="monitoringAipPs" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringAipMooe" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringAipFe" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringAipCo" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringAipTotal" class="p-2 border border-slate-200 text-right font-mono font-semibold"></td>
+                                    </tr>
+                                    <tr>
+                                        <th id="monitoringBudgetBasisLabel" class="p-2 border border-slate-200 text-left">Annual Budget Amount</th>
+                                        <td id="monitoringBudgetPs" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringBudgetMooe" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringBudgetFe" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringBudgetCo" class="p-2 border border-slate-200 text-right font-mono"></td>
+                                        <td id="monitoringBudgetTotal" class="p-2 border border-slate-200 text-right font-mono font-semibold"></td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                    <section class="mb-6">
+                        <div class="mb-3">
+                            <h4 class="text-sm font-bold text-slate-800">Physical Performance</h4>
+                            <p id="physicalPerformanceUnit" class="text-[11px] text-slate-500">Enter planned targets and reported actual outputs by quarter. Totals, variance, and accomplishment are calculated.</p>
+                            <div class="mt-2 grid gap-2 sm:grid-cols-[auto_1fr] sm:items-start">
+                                <label class="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600">Variance as of
+                                    <input id="physicalPerformanceAsOf" type="date" class="rounded border border-slate-300 px-2 py-1 text-xs">
+                                </label>
+                                <label class="text-[11px] font-medium text-slate-600">Annual remarks
+                                    <textarea id="physicalPerformanceRemarks" rows="2" maxlength="1000" class="mt-1 w-full rounded border border-slate-300 p-2 text-xs"></textarea>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full min-w-[1450px] text-left text-xs">
+                                <thead class="bg-slate-100 text-slate-700">
+                                    <tr>
+                                        <th rowspan="2" class="p-2 border border-slate-200">Physical Output</th>
+                                        <th colspan="5" class="p-2 border border-slate-200 text-center">Target Output</th>
+                                        <th colspan="5" class="p-2 border border-slate-200 text-center">Actual Output / Performance</th>
+                                        <th rowspan="2" class="p-2 border border-slate-200">Variance / Difference</th>
+                                        <th rowspan="2" class="p-2 border border-slate-200">% of Accomplishment</th>
+                                    </tr>
+                                    <tr>
+                                        <th class="p-2 border border-slate-200">1st Quarter</th>
+                                        <th class="p-2 border border-slate-200">2nd Quarter</th>
+                                        <th class="p-2 border border-slate-200">3rd Quarter</th>
+                                        <th class="p-2 border border-slate-200">4th Quarter</th>
+                                        <th class="p-2 border border-slate-200">Total</th>
+                                        <th class="p-2 border border-slate-200">1st Quarter</th>
+                                        <th class="p-2 border border-slate-200">2nd Quarter</th>
+                                        <th class="p-2 border border-slate-200">3rd Quarter</th>
+                                        <th class="p-2 border border-slate-200">4th Quarter</th>
+                                        <th class="p-2 border border-slate-200">Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="physicalPerformanceRows"></tbody>
+                                <tfoot class="bg-blue-50 font-semibold text-blue-950">
+                                    <tr>
+                                        <th class="p-2 border border-slate-200 text-left">Annual Total</th>
+                                        <td colspan="4" class="p-2 border border-slate-200"></td>
+                                        <td id="annualPhysicalTarget" class="p-2 border border-slate-200 text-right"></td>
+                                        <td colspan="4" class="p-2 border border-slate-200"></td>
+                                        <td id="annualPhysicalActual" class="p-2 border border-slate-200 text-right"></td>
+                                        <td id="annualPhysicalVariance" class="p-2 border border-slate-200 text-right"></td>
+                                        <td id="annualPhysicalAccomplishment" class="p-2 border border-slate-200 text-right"></td>
+                                    </tr>
+                                    <tr>
+                                        <th class="p-2 border border-slate-200 text-left">Annual Remarks</th>
+                                        <td id="annualPhysicalRemarks" class="p-2 border border-slate-200 text-left" colspan="12"></td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                    </section>
+                    <section class="mb-6">
+                        <div class="mb-3">
+                            <h4 class="text-sm font-bold text-slate-800">Planned AIP Budget Allocation</h4>
+                            <p class="text-[11px] text-slate-500">Distribute each annual fund category across the quarters. Quarterly plans must add up to the annual AIP allocation.</p>
+                        </div>
+                        <p id="budgetPlanValidation" class="hidden mb-3 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" role="alert"></p>
+                        <table class="w-full min-w-[760px] text-left text-xs">
+                            <thead class="bg-slate-100 text-slate-700">
+                                <tr>
+                                    <th class="p-2 border border-slate-200">Fund Category</th>
+                                    <th class="p-2 border border-slate-200">Q1 Plan</th>
+                                    <th class="p-2 border border-slate-200">Q2 Plan</th>
+                                    <th class="p-2 border border-slate-200">Q3 Plan</th>
+                                    <th class="p-2 border border-slate-200">Q4 Plan</th>
+                                    <th class="p-2 border border-slate-200">Annual AIP</th>
+                                    <th class="p-2 border border-slate-200">Unallocated</th>
+                                </tr>
+                            </thead>
+                            <tbody id="budgetPlanRows"></tbody>
+                        </table>
+                    </section>
+                    <table class="w-full min-w-[1200px] text-left text-xs">
+                        <thead class="sticky top-0 bg-slate-100 text-slate-700">
+                            <tr>
+                                <th class="p-2 border border-slate-200">Financial Performance Measure</th>
+                                <th class="p-2 border border-slate-200 text-center">1st Quarter</th>
+                                <th class="p-2 border border-slate-200 text-center">2nd Quarter</th>
+                                <th class="p-2 border border-slate-200 text-center">3rd Quarter</th>
+                                <th class="p-2 border border-slate-200 text-center">4th Quarter</th>
+                                <th class="p-2 border border-slate-200 text-center">Annual</th>
+                            </tr>
+                        </thead>
+                        <tbody id="budgetPerformanceRows"></tbody>
+                    </table>
+                    <p class="mt-3 text-[11px] text-slate-500">Variance is allotment released minus obligations incurred. Absorptive capacity is obligations divided by allotment released. Annual values are calculated from quarterly figures.</p>
+                </div>
+                <div class="p-4 border-t border-slate-200 flex justify-end gap-3">
+                    <button type="button" data-action="closeBudgetPerformanceModal" class="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-medium hover:bg-slate-100 transition">Close</button>
+                    <button id="saveBudgetPerformance" type="submit" class="hidden px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white font-bold rounded-lg shadow transition"><i class="fa-solid fa-floppy-disk mr-1"></i>Save Budget Plan & Update</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="adminRemarkModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <section role="dialog" aria-modal="true" aria-labelledby="adminRemarkTitle" class="bg-white rounded-xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div>
+                    <h3 id="adminRemarkTitle" class="font-bold text-base">AIP Remark</h3>
+                    <p id="adminRemarkProject" class="text-xs text-slate-300 mt-1"></p>
+                </div>
+                <button type="button" data-action="closeAdminRemarkModal" aria-label="Close AIP remark" class="text-slate-400 hover:text-white transition text-lg"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <form id="adminRemarkForm" class="p-5 space-y-4">
+                <p id="adminRemarkAccess" class="text-xs text-slate-500"></p>
+                <label class="block text-xs font-semibold text-slate-700">
+                    Remark for the encoder
+                    <textarea id="adminRemarkText" rows="5" maxlength="2000" class="mt-1 w-full rounded-md border border-slate-300 p-3 text-sm font-normal" placeholder="Add instructions or feedback for this AIP entry..."></textarea>
+                </label>
+                <p id="adminRemarkError" class="hidden text-xs text-red-700" role="alert"></p>
+                <div class="flex justify-end gap-3">
+                    <button type="button" data-action="closeAdminRemarkModal" class="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-medium hover:bg-slate-100 transition">Close</button>
+                    <button id="saveAdminRemark" type="submit" class="hidden px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white font-bold rounded-lg shadow transition"><i class="fa-solid fa-floppy-disk mr-1"></i>Save Remark</button>
+                </div>
+            </form>
+        </section>
+    </div>
+
+    <!-- Concurrent Edit Conflict Modal -->
+    <div id="conflictModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <section role="dialog" aria-modal="true" aria-labelledby="conflictTitle" class="bg-white rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden border border-slate-200">
+            <div class="bg-amber-600 text-white px-6 py-4 flex justify-between items-center">
+                <div class="flex items-center space-x-3">
+                    <i class="fa-solid fa-triangle-exclamation text-lg"></i>
+                    <div>
+                        <h3 id="conflictTitle" class="font-bold text-base">This record changed while you were editing</h3>
+                        <p id="conflictMessage" class="text-xs text-amber-100 mt-1"></p>
+                    </div>
+                </div>
+                <button type="button" data-action="closeConflictModal" aria-label="Close conflict dialog" class="text-amber-100 hover:text-white transition text-lg"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-5 space-y-4 max-h-[65vh] overflow-y-auto">
+                <p class="text-xs text-slate-500"><span class="font-semibold text-slate-700">Theirs</span> is the version the ledger holds now; <span class="font-semibold text-slate-700">Yours</span> is the version you were about to save. Only differing fields are listed.</p>
+                <table class="w-full text-xs border border-slate-200">
+                    <thead class="bg-slate-100 text-slate-600">
+                        <tr>
+                            <th class="text-left p-2 font-semibold w-1/4">Field</th>
+                            <th class="text-left p-2 font-semibold">Theirs (current)</th>
+                            <th class="text-left p-2 font-semibold">Yours (unsaved)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="conflictDiffBody" class="divide-y divide-slate-200"></tbody>
+                </table>
+                <p class="text-xs text-slate-500">Reloading their version discards the changes in your open editor. Saving yours keeps your values on top of their latest revision. Both choices are recorded in the audit trail.</p>
+            </div>
+            <div class="px-5 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-3">
+                <button id="conflictReloadTheirs" type="button" data-action="conflictReloadTheirs" class="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 font-medium hover:bg-slate-100 transition"><i class="fa-solid fa-rotate-left mr-1"></i>Reload theirs</button>
+                <button id="conflictSaveMine" type="button" data-action="conflictSaveMine" class="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow transition"><i class="fa-solid fa-floppy-disk mr-1"></i>Save mine anyway</button>
+            </div>
+        </section>
+    </div>
+
+    <!-- User Management Modal -->
+    <div id="usersModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div class="flex items-center space-x-2"><i class="fa-solid fa-users-gear text-emerald-400"></i><h3 class="font-bold text-base">User Accounts</h3></div>
+                <button data-action="closeUsersModal" class="text-slate-400 hover:text-white transition text-lg"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-5 overflow-y-auto space-y-5">
+                <form id="createUserForm" class="grid grid-cols-1 sm:grid-cols-2 gap-3 border-b border-slate-200 pb-5">
+                    <label class="text-xs font-semibold text-slate-700">Display name<input name="name" required maxlength="120" class="mt-1 w-full border border-slate-300 rounded p-2 text-sm"></label>
+                    <label class="text-xs font-semibold text-slate-700">Username<input name="username" required pattern="[a-zA-Z0-9._\x2d]{3,80}" class="mt-1 w-full border border-slate-300 rounded p-2 text-sm"></label>
+                    <label class="text-xs font-semibold text-slate-700">Temporary password (8+ characters)<input name="password" type="password" required minlength="8" autocomplete="new-password" class="mt-1 w-full border border-slate-300 rounded p-2 text-sm"></label>
+                    <label class="text-xs font-semibold text-slate-700">Role<select name="role" id="createUserRole" class="mt-1 w-full border border-slate-300 rounded p-2 text-sm"></select></label>
+                    <p id="createUserRoleHelp" class="sm:col-span-2 rounded border border-blue-200 bg-blue-50 p-2 text-[10px] leading-relaxed text-blue-900" aria-live="polite"></p>
+                    <label class="text-xs font-semibold text-slate-700">Office / Department<select name="officeCode" id="createUserOffice" class="mt-1 w-full border border-slate-300 rounded p-2 text-sm"><option value="">Not assigned</option></select></label>
+                    <p id="createUserOfficeHelp" class="sm:col-span-2 rounded border border-slate-200 bg-slate-50 p-2 text-[10px] leading-relaxed text-slate-600">Choose an office for Encoder accounts. Office assignment does not change the account's role permissions.</p>
+                    <p id="createUserError" class="hidden sm:col-span-2 text-xs text-red-700"></p>
+                    <button class="sm:col-span-2 justify-self-end bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"><i class="fa-solid fa-user-plus mr-1"></i>Create account</button>
+                </form>
+                <div>
+                    <h4 class="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">Existing accounts</h4>
+                    <div id="userList" class="divide-y divide-slate-100 text-sm"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Approval Queue Modal -->
+    <div id="approvalsModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden border border-slate-200">
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div class="flex items-center space-x-3">
+                    <i class="fa-solid fa-inbox text-violet-300 text-lg"></i>
+                    <div>
+                        <h3 class="font-bold text-base">Approval queue</h3>
+                        <p id="approvalsHint" class="text-xs text-slate-300 mt-0.5">Queued changes wait for an authorized reviewer.</p>
+                    </div>
+                </div>
+                <button data-action="closeApprovalsModal" aria-label="Close approval queue" class="text-slate-400 hover:text-white transition text-lg"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-4 flex-1 overflow-y-auto custom-scrollbar space-y-3">
+                <p id="approvalsError" class="hidden rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800" role="alert"></p>
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-100 text-slate-700 font-bold sticky top-0 border-b border-slate-200">
+                        <tr>
+                            <th class="p-2">Requested</th>
+                            <th class="p-2">Queued change</th>
+                            <th class="p-2">Raised by</th>
+                            <th class="p-2">Status</th>
+                            <th class="p-2 text-center">Decision</th>
+                        </tr>
+                    </thead>
+                    <tbody id="approvalRows" class="divide-y divide-slate-200"></tbody>
+                </table>
+                <div id="approvalsEmpty" class="hidden p-8 text-center text-sm text-slate-500">Nothing has been queued yet.</div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+                <p id="approvalsFooter" class="text-[11px] text-slate-500"></p>
+                <button data-action="closeApprovalsModal" class="px-4 py-2 bg-slate-800 text-white font-medium text-xs rounded-lg hover:bg-slate-900">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Audit Log Drawer Modal -->
+    <div id="auditModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-5xl w-full max-h-[85vh] flex flex-col overflow-hidden border border-slate-200">
+            <div class="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                <div class="flex items-center space-x-2">
+                    <i class="fa-solid fa-clock-rotate-left text-amber-400"></i>
+                    <h3 class="font-bold text-base">Immutable System Audit Log</h3>
+                </div>
+                <button data-action="closeAuditModal" class="text-slate-400 hover:text-white transition text-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            
+            <div class="p-4 flex-1 overflow-y-auto custom-scrollbar">
+                <div class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label class="text-[11px] font-semibold text-slate-600">
+                        From date and time
+                        <input id="auditFilterFrom" type="datetime-local" data-change="renderAuditTrail" class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal text-slate-800">
+                    </label>
+                    <label class="text-[11px] font-semibold text-slate-600">
+                        To date and time
+                        <input id="auditFilterTo" type="datetime-local" data-change="renderAuditTrail" class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal text-slate-800">
+                    </label>
+                    <label class="text-[11px] font-semibold text-slate-600">
+                        Action
+                        <select id="auditFilterAction" data-change="renderAuditTrail" class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal text-slate-800">
+                            <option value="">All actions</option>
+                        </select>
+                    </label>
+                    <label class="text-[11px] font-semibold text-slate-600">
+                        Search user, role, reference or details
+                        <input id="auditFilterSearch" type="search" data-input="renderAuditTrail" placeholder="Search audit entries..." class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal text-slate-800">
+                    </label>
+                    <div class="flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-4">
+                        <p id="auditResultsSummary" class="text-[11px] text-slate-500" aria-live="polite"></p>
+                        <div class="flex items-center gap-2">
+                            <button type="button" data-action="loadOlderAuditLogs" class="rounded border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">Load older entries</button>
+                            <button type="button" data-action="resetAuditFilters" class="rounded border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">Clear filters</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full min-w-[700px] text-left text-xs">
+                        <thead class="bg-slate-100 text-slate-700 font-bold sticky top-0 border-b border-slate-200">
+                            <tr>
+                                <th class="p-2">Timestamp</th>
+                                <th class="p-2">User / Role</th>
+                                <th class="p-2">Action</th>
+                                <th class="p-2">Ref Code</th>
+                                <th class="p-2">Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="auditTableBody" class="divide-y divide-slate-200">
+                            <!-- Dynamic Logs -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            
+            <div class="p-4 bg-slate-50 border-t border-slate-200 text-right">
+                <button data-action="closeAuditModal" class="px-4 py-2 bg-slate-800 text-white font-medium text-xs rounded-lg hover:bg-slate-900">
+                    Close Audit Log
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Review thread modal: the immutable review history for one entry, with the reviewer's decision -->
+    <div id="reviewThreadModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <section role="dialog" aria-modal="true" aria-labelledby="reviewThreadModalTitle" class="max-h-[90vh] w-full max-w-3xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div class="flex items-start justify-between bg-slate-900 px-6 py-4 text-white">
+                <div>
+                    <h3 id="reviewThreadModalTitle" class="text-base font-bold">Review history</h3>
+                    <p id="reviewThreadModalSubtitle" class="mt-1 text-xs text-slate-300"></p>
+                </div>
+                <button type="button" data-action="closeReviewThreadModal" aria-label="Close review history" class="text-lg text-slate-400 transition hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="max-h-[calc(90vh-72px)] space-y-4 overflow-y-auto p-5">
+                <div id="reviewThreadModalEvents" class="space-y-2 text-xs text-slate-500"></div>
+                <div id="reviewThreadModalDecide" class="hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <label class="block text-[11px] font-semibold text-slate-700">Decision message (required to request changes or reject)
+                        <textarea id="reviewThreadModalMessage" rows="2" maxlength="4000" class="mt-1 w-full rounded border border-slate-300 p-2 text-xs font-normal" placeholder="Explain the decision..."></textarea>
+                    </label>
+                    <div class="mt-2 flex flex-wrap justify-end gap-2">
+                        <button type="button" data-decision="approve" data-message-from="reviewThreadModalMessage" data-action="decideReviewEntry" class="rounded border border-emerald-200 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50">Approve &amp; Post</button>
+                        <button type="button" data-decision="request_changes" data-message-from="reviewThreadModalMessage" data-action="decideReviewEntry" class="rounded border border-orange-200 px-3 py-1.5 text-[11px] font-semibold text-orange-800 hover:bg-orange-50">Request changes</button>
+                        <button type="button" data-decision="reject" data-message-from="reviewThreadModalMessage" data-action="decideReviewEntry" class="rounded border border-red-200 px-3 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50">Reject</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+        <script type="module" src="assets/js/main.js?v=17"></script>
+</body>
+</html>

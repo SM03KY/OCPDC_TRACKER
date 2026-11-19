@@ -1,0 +1,240 @@
+// The dispatcher's calling convention, checked against the real markup.
+//
+// The CSP forbids inline handlers, so every control in the shell carries `data-action` (click),
+// `data-change` (change), `data-input` (input) or `data-submit` (submit) and is routed through
+// `dispatchAction()` in main.js. That function calls the handler by a fixed rule:
+//
+//   data-arg-from="x"   ->  handler(element.dataset.x, element, event)
+//   data-arg="v"        ->  handler(parseActionArg(v), element, event)
+//   a submit            ->  handler(event, element)
+//   anything else       ->  handler(element, event)
+//
+// The first argument is therefore a *value* on a data-arg / data-arg-from site, the *event* on a
+// submit, and the *element* everywhere else -- and the element is always the second argument. A
+// handler has to declare the parameter it actually means and be wired the way that parameter
+// implies: `changeFiscalYear(element)` belongs on a bare data-change, `setDashboardView(view)`
+// belongs on data-arg. Wired the other way round, the handler is handed the wrong thing (an
+// element where it reads an id, an id where it reads an element) and the control quietly does
+// nothing, or something subtly wrong, instead of failing.
+//
+// This runs over app.html and the markup main.js builds its rows from, so a mix-up is caught
+// here rather than in the browser. It also fails when a new parameter name has not been
+// classified, which keeps the convention deliberate rather than assumed.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const HTML_FILE = "app.html";
+const SCRIPT_FILE = "assets/js/main.js";
+const HTML = readFileSync(join(ROOT, HTML_FILE), "utf8");
+const SCRIPT = readFileSync(join(ROOT, SCRIPT_FILE), "utf8");
+// Budget rows, report cards and the other table bodies are built in their own modules, so a hook
+// wired there is just as real as one written into the shell.
+const MODULES = readdirSync(join(ROOT, "assets", "js"))
+    .filter(name => name.endsWith(".js") && name !== "main.js")
+    .map(name => ["assets/js/" + name, readFileSync(join(ROOT, "assets", "js", name), "utf8")]);
+
+/** The hook attributes the dispatcher listens for, and the event each one rides on. */
+const HOOKS = { action: "click", change: "change", input: "input", submit: "submit" };
+
+/** Parameter names that mean "the control that fired", "the event", and "a value from markup". */
+const ELEMENT_PARAMETERS = ["element", "el", "node", "target", "button", "card", "row", "wrap", "container", "select", "field", "form", "checkbox", "modal"];
+const EVENT_PARAMETERS = ["event", "e", "ev", "evt", "domevent"];
+const VALUE_PARAMETERS = ["id", "identifier", "entryid", "budgetid", "aipentryid", "userid", "value", "type", "view", "direction", "force", "page", "action", "name", "code", "year", "status", "payload", "index", "amount", "key", "text", "message", "query", "kind", "decision", "menu", "mode", "tab", "format"];
+
+/** Without a default value, so `entryId = ""` classifies as `entryId`. */
+const parameterName = parameter => parameter.split("=")[0].trim().replace(/^\.\.\./, "").toLowerCase();
+
+/** Classifies a declared parameter by name, or explains that the name must be added here. */
+function parameterKind(parameter) {
+    const name = parameterName(parameter);
+    if (ELEMENT_PARAMETERS.includes(name)) return "element";
+    if (EVENT_PARAMETERS.includes(name)) return "event";
+    if (VALUE_PARAMETERS.includes(name)) return "value";
+    return null;
+}
+
+/** Every handler the dispatcher may call: the keys of the AIP_ACTIONS map. */
+function handlerNames() {
+    const block = SCRIPT.match(/const AIP_ACTIONS = \{([\s\S]*?)\n {8}\};/);
+    assert.ok(block, "the AIP_ACTIONS map is where the dispatcher finds handlers");
+    const names = block[1].split(",").map(entry => entry.trim()).filter(entry => /^[A-Za-z_$][\w$]*$/.test(entry));
+    assert.ok(names.length > 0, "the map lists handlers");
+    return names;
+}
+
+/** The parameters a handler declares, e.g. `function editEntry(id) {` -> ["id"]. */
+function declarationOf(handler) {
+    const declaration = SCRIPT.match(new RegExp(String.raw`(?:^|\n)[ \t]*(?:async\s+)?function ${handler}\s*\(([^)]*)\)`, "m"));
+    assert.ok(declaration, handler + " is declared as a function in " + SCRIPT_FILE);
+    return declaration[1].split(",").map(parameter => parameter.trim()).filter(Boolean);
+}
+
+function lineOf(text, index) {
+    return text.slice(0, index).split("\n").length;
+}
+
+/**
+ * Every place a hook is wired: each attribute in app.html, each attribute inside a string in
+ * main.js and in the modules that build table rows and cards, and each `dataset` assignment it
+ * makes.
+ */
+function wiringSites() {
+    const sites = [];
+    for (const [file, text] of [[HTML_FILE, HTML], [SCRIPT_FILE, SCRIPT], ...MODULES]) {
+        for (const hook of Object.keys(HOOKS)) {
+            const attribute = new RegExp(String.raw`data-${hook}="([A-Za-z_$][\w$]*)"`, "g");
+            let match;
+            while ((match = attribute.exec(text)) !== null) {
+                const markup = markupAround(text, match.index);
+                sites.push({
+                    file,
+                    line: lineOf(text, match.index),
+                    hook,
+                    handler: match[1],
+                    argument: markup.match(/data-arg="([^"]*)"/)?.[1] ?? null,
+                    hasArgument: /\bdata-arg=/.test(markup),
+                    argumentFrom: markup.match(/data-arg-from="([^"]*)"/)?.[1] ?? null,
+                    markup,
+                });
+            }
+        }
+    }
+    // A card is wired from JavaScript instead of markup: `card.dataset.action = "selectReport"`
+    // with `card.dataset.arg` set beside it. The window is symmetric because the argument may be
+    // assigned before or after the action.
+    for (const assignment of SCRIPT.matchAll(/\.dataset\.(action|change|input|submit)\s*=\s*"([A-Za-z_$][\w$]*)"/g)) {
+        const window = SCRIPT.slice(Math.max(0, assignment.index - 300), assignment.index + 300);
+        sites.push({
+            file: SCRIPT_FILE,
+            line: lineOf(SCRIPT, assignment.index),
+            hook: assignment[1],
+            handler: assignment[2],
+            argument: null,
+            hasArgument: /\.dataset\.(arg|argFrom)\s*=/.test(window),
+            argumentFrom: /\.dataset\.argFrom\s*=/.test(window) ? "(dynamic)" : null,
+            markup: window,
+        });
+    }
+    return sites;
+}
+
+/** The element's own markup: the tag it is part of, or the string it is built from. */
+function markupAround(text, index) {
+    const tagStart = text.lastIndexOf("<", index);
+    const tagEnd = text.indexOf(">", index);
+    if (tagStart !== -1 && tagEnd !== -1 && tagEnd - tagStart < 4000) {
+        return text.slice(tagStart, tagEnd);
+    }
+    return text.slice(Math.max(0, index - 400), index + 400);
+}
+
+/** What the dispatcher passes, per argument position, for a site of this shape. */
+function providedArguments(site) {
+    const first = site.hasArgument || site.argumentFrom ? "value" : site.hook === "submit" ? "event" : "element";
+    // Every shape passes the element second; only the value shapes pass the event as a third.
+    return [first, "element", first === "value" ? "event" : null];
+}
+
+function siteLabel(site) {
+    return site.file + ":" + site.line + " data-" + site.hook + '="' + site.handler + '"' +
+        (site.argumentFrom ? ' data-arg-from="' + site.argumentFrom + '"' : site.hasArgument ? " data-arg" : "");
+}
+
+function kebab(name) {
+    return name.replace(/[A-Z]/g, letter => "-" + letter.toLowerCase());
+}
+
+test("the dispatcher still calls handlers the way this check assumes", () => {
+    // The table at the top of this file is only true while dispatchAction reads the way it does.
+    // If one of these fails, the call convention changed and this check has to be revisited --
+    // which is the point of pinning it here rather than in a comment.
+    const dispatch = SCRIPT.match(/(?:^|\n)[ \t]*function dispatchAction\(element, event, kind\) \{([\s\S]*?)\n {8}\}/);
+    assert.ok(dispatch, "dispatchAction(element, event, kind) is declared in " + SCRIPT_FILE);
+    const body = dispatch[1].replace(/\s+/g, " ");
+    assert.ok(body.includes("handler(element.dataset[element.dataset.argFrom], element, event)"), "data-arg-from passes the element's own value first, then the element and the event");
+    assert.ok(body.includes("handler(parseActionArg(element.dataset.arg), element, event)"), "data-arg passes its coerced value first, then the element and the event");
+    assert.ok(body.includes('kind === "submit" ? handler(event, element) : handler(element, event)'), "a submit passes the event first and every other hook the element first, with the element second");
+    for (const hook of Object.keys(HOOKS)) {
+        const listener = new RegExp(String.raw`document\.addEventListener\("${HOOKS[hook]}",[\s\S]{0,400}?dispatchAction\(element, event, "${hook}"\)`);
+        assert.ok(listener.test(SCRIPT), 'the "' + HOOKS[hook] + '" listener dispatches data-' + hook);
+    }
+});
+
+test("every hook in the shell names a handler the dispatcher knows", () => {
+    const handlers = handlerNames();
+    const sites = wiringSites();
+    assert.ok(sites.length > 50, "the shell wires its controls through the dispatcher (" + sites.length + " sites found)");
+
+    const unknown = sites.filter(site => !handlers.includes(site.handler)).map(siteLabel);
+    assert.deepEqual(unknown, [], "a hook naming something that is not in AIP_ACTIONS is logged to the console and does nothing:\n  " + unknown.join("\n  "));
+
+    // The other direction: an entry nobody wires is dead weight, and usually means a control was
+    // renamed on one side only.
+    const wired = new Set(sites.map(site => site.handler));
+    const unwired = handlers.filter(handler => !wired.has(handler));
+    assert.deepEqual(unwired, [], "these handlers are in the dispatcher's map but no control is wired to them:\n  " + unwired.join("\n  "));
+});
+
+test("every handler is called with the arguments it declares", () => {
+    const problems = [];
+    for (const site of wiringSites()) {
+        const provided = providedArguments(site);
+        const declared = declarationOf(site.handler);
+        // The other direction: the control hands over a value the handler never takes. It is not
+        // an error yet, but it means the two sides disagree about the control's job.
+        if (provided[0] === "value" && declared.length === 0) {
+            problems.push(siteLabel(site) + ": the control passes a value the handler does not declare -- drop data-arg / data-arg-from from the control, or give the handler the parameter it means");
+            continue;
+        }
+        declared.forEach((parameter, position) => {
+            const kind = parameterKind(parameter);
+            if (kind === null) {
+                problems.push(siteLabel(site) + ": the parameter `" + parameter + "` is not classified in this check. Add its name to ELEMENT_PARAMETERS, EVENT_PARAMETERS or VALUE_PARAMETERS so the wiring stays deliberate.");
+                return;
+            }
+            if (kind === provided[position]) return;
+            const received = provided[position];
+            const fix = received === null
+                ? "the dispatcher passes only " + provided.filter(Boolean).length + " arguments, so this one is always undefined"
+                : received === "element"
+                    ? "add data-arg or data-arg-from to carry the value (or drop the argument from the handler and read the element)"
+                    : received === "value"
+                        ? "remove data-arg / data-arg-from from the control (or change the handler to read the element)"
+                        : "a submit passes the event, so wire this handler with data-arg to pass a value instead";
+            problems.push(siteLabel(site) + ": declares `" + parameter + "` (a " + kind + " argument) but is called with a " + received + " as argument " + (position + 1) + " -- " + fix);
+        });
+    }
+    assert.deepEqual(problems, [], "handlers wired with an argument shape they do not declare:\n  " + problems.join("\n  "));
+});
+
+test("a data-arg-from names an attribute the control actually carries", () => {
+    // `data-arg-from="entryId"` is read as `element.dataset.entryId`, so the element has to carry
+    // `data-entry-id`. Misspelled, the handler is called with undefined and does nothing.
+    const missing = [];
+    for (const site of wiringSites()) {
+        if (!site.argumentFrom) continue;
+        const attribute = new RegExp(String.raw`data-${kebab(site.argumentFrom)}="`);
+        if (!attribute.test(site.markup)) {
+            missing.push(siteLabel(site) + ": the element carries no data-" + kebab(site.argumentFrom) + ", so the handler receives undefined");
+        }
+    }
+    assert.deepEqual(missing, [], "data-arg-from pointing at an attribute that is not there:\n  " + missing.join("\n  "));
+});
+
+test("Executive Budget and PPA monitoring retain the workbook's grouped formats", () => {
+    assert.match(HTML, /colspan="11"[^>]*>Proposed Budget FY 2026/);
+    assert.match(HTML, /colspan="12"[^>]*>CY 2025 Actual/);
+    assert.match(HTML, /colspan="10"[^>]*>Changes — FY 2026 vs 2025/);
+    assert.match(HTML, /Annual Budget Amount/);
+    assert.match(HTML, /colspan="5"[^>]*>Target Output/);
+    assert.match(HTML, /colspan="5"[^>]*>Actual Output \/ Performance/);
+    for (const heading of ["Allotment Released", "Actual Obligations Incurred", "Absorptive Capacity", "Proof of Payment / Check No."]) {
+        assert.ok(SCRIPT.includes(heading), "PPA monitoring includes " + heading);
+    }
+    assert.ok(HTML.includes("1st Quarter") && HTML.includes(">Annual</th>"), "PPA monitoring displays quarterly and annual columns");
+});
