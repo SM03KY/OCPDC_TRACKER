@@ -32,7 +32,7 @@ import {
     validateAipFormFields,
     formProgress
 } from "./review.js";
-import { entryTotal, displayFundingSource, matchesLedgerFilters, compareOfficeNames, compareAipEntriesByOffice, buildAipEntryFields, draftKey } from "./ledger.js?v=17";
+import { entryTotal, displayFundingSource, matchesLedgerFilters, compareOfficeNames, compareAipEntriesByOffice, buildAipEntryFields, draftKey, entryOfficeKey, officeFilterOptions } from "./ledger.js?v=18";
 import { headerNavigation, navItemIsCurrent, navItemReadOnly, navLabel } from "./navigation.js?v=17";
 import { REPORT_TYPES, REPORT_GROUPS, reportTypeMeta, reportNeedsCompareYear, defaultCompareYear, buildReportQuery, reportPrintHref, reportCsvHref, formatReportValue } from "./reports.js?v=17";
 import { openModal, closeModal, isModalOpen, notify, setInlineError } from "./ui.js";
@@ -1524,16 +1524,15 @@ import { passwordPolicyChecks } from "./password.js";
             const deptSelect = document.getElementById("filterDepartment");
             const fundSelect = document.getElementById("filterFunding");
 
-            const departments = [...new Set(aipEntries.map(e => String(e.officeDepartment || "").trim()).filter(Boolean))]
-                .sort(compareOfficeNames);
+            const departments = officeFilterOptions(aipEntries);
             const funds = [...new Set(aipEntries.map(e => displayFundingSource(e.fundingSource)).filter(Boolean))]
                 .sort((a, b) => a.localeCompare(b));
 
             deptSelect.innerHTML = '<option value="ALL">All Departments</option>';
             departments.forEach(d => {
                 const option = document.createElement("option");
-                option.value = d;
-                option.textContent = d;
+                option.value = d.value;
+                option.textContent = d.label;
                 deptSelect.appendChild(option);
             });
 
@@ -1745,11 +1744,10 @@ import { passwordPolicyChecks } from "./password.js";
             const quarters = ["Q1", "Q2", "Q3", "Q4"];
             const officeSelect = document.getElementById("projectMonitoringOffice");
             const selectedOffice = officeSelect.value || "ALL";
-            const offices = [...new Set(entries.map(entry => String(entry.officeDepartment || "").trim()).filter(Boolean))]
-                .sort(compareOfficeNames);
+            const offices = officeFilterOptions(entries);
             officeSelect.replaceChildren(new Option("All Offices", "ALL"));
-            for (const office of offices) officeSelect.add(new Option(office, office));
-            officeSelect.value = offices.includes(selectedOffice) ? selectedOffice : "ALL";
+            for (const office of offices) officeSelect.add(new Option(office.label, office.value));
+            officeSelect.value = offices.some(office => office.value === selectedOffice) ? selectedOffice : "ALL";
             const projectHeader = `<th rowspan="2" class="sticky left-0 z-20 border-r border-slate-200 bg-slate-100 p-2.5 text-left">AIP Ref / Project / Office</th>`;
             physicalHead.innerHTML = `
                 <tr>
@@ -1825,7 +1823,7 @@ import { passwordPolicyChecks } from "./password.js";
             const search = document.getElementById("projectMonitoringSearch").value.trim().toLocaleLowerCase();
             const office = document.getElementById("projectMonitoringOffice").value || "ALL";
             return entries.filter(entry => {
-                if (!entry || (office !== "ALL" && String(entry.officeDepartment || "") !== office)) return false;
+                if (!entry || (office !== "ALL" && entryOfficeKey(entry) !== office)) return false;
                 if (!search) return true;
                 return [entry.aipRefCode, entry.ppaDescription, entry.officeDepartment]
                     .some(value => String(value || "").toLocaleLowerCase().includes(search));
@@ -2691,8 +2689,7 @@ import { passwordPolicyChecks } from "./password.js";
             const searchLabel = document.getElementById("cpdoDashboardSearchLabel");
             const description = document.getElementById("cpdoDashboardFilterDescription");
             const selectedFilter = officeFilter.value || "ALL";
-            const offices = [...new Set(linkedAips.map(entry => String(entry.officeDepartment || "").trim()).filter(Boolean))]
-                .sort(compareOfficeNames);
+            const offices = officeFilterOptions(linkedAips);
             if (isEncoder) {
                 officeFilter.replaceChildren(new Option("All AIPs in your office", "ALL"));
                 for (const entry of linkedAips) {
@@ -2707,8 +2704,8 @@ import { passwordPolicyChecks } from "./password.js";
                 if (description) description.textContent = "Choose an AIP by its code and project name to open its obligation register.";
             } else {
                 officeFilter.replaceChildren(new Option("All Offices", "ALL"));
-                for (const office of offices) officeFilter.add(new Option(office, office));
-                officeFilter.value = offices.includes(selectedFilter) ? selectedFilter : "ALL";
+                for (const office of offices) officeFilter.add(new Option(office.label, office.value));
+                officeFilter.value = offices.some(office => office.value === selectedFilter) ? selectedFilter : "ALL";
                 if (filterLabel) filterLabel.firstChild.textContent = "Implementing Office";
                 if (filterLabel) filterLabel.classList.remove("sm:col-span-2");
                 if (searchLabel) searchLabel.classList.remove("hidden");
@@ -2716,8 +2713,7 @@ import { passwordPolicyChecks } from "./password.js";
             }
 
             const filteredAips = linkedAips.filter(entry => {
-                const office = String(entry.officeDepartment || "").trim();
-                const matchesOffice = officeFilter.value === "ALL" || (isEncoder ? entry.id === officeFilter.value : office === officeFilter.value);
+                const matchesOffice = officeFilter.value === "ALL" || (isEncoder ? entry.id === officeFilter.value : entryOfficeKey(entry) === officeFilter.value);
                 const matchesSearch = [entry.aipRefCode, entry.ppaDescription]
                     .some(value => String(value || "").toLocaleLowerCase().includes(search));
                 return matchesOffice && matchesSearch;
@@ -4975,7 +4971,7 @@ import { passwordPolicyChecks } from "./password.js";
                 : "Changes queued by this account, and their outcome, appear here.";
             document.getElementById("approvalsFooter").textContent = mayDecide
                 ? `${pendingApprovals} awaiting a decision. A request cannot be decided by the person who raised it.`
-                : "Only an authorized CPDC, Budget, or IT administrator can approve or reject a queued change.";
+                : "Only an authorized CPDC or Budget administrator can approve or reject a queued change.";
             const rows = Array.isArray(result.approvals) ? result.approvals : [];
             body.textContent = "";
             for (const request of rows) {
@@ -5321,7 +5317,7 @@ import { passwordPolicyChecks } from "./password.js";
                     + '<button type="button" data-review-id="' + safeId + '" data-decision="request_changes" data-action="decideReviewEntry" class="rounded border border-orange-200 px-3 py-1.5 text-[11px] font-semibold text-orange-800 hover:bg-orange-50">Request changes</button>'
                     + '<button type="button" data-review-id="' + safeId + '" data-decision="reject" data-action="decideReviewEntry" class="rounded border border-red-200 px-3 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-50">Reject</button>'
                     + '</div></div>'
-                : '<p class="text-[11px] text-slate-400">Only CPDC or IT administrators can decide this submission.</p>';
+                : '<p class="text-[11px] text-slate-400">Only CPDC administrators can decide this submission.</p>';
             body.innerHTML = '<div id="reviewThread-' + safeId + '" class="space-y-2 text-[11px] text-slate-500">Loading review thread\u2026</div>' + decisionHtml;
             card.appendChild(body);
             return card;
@@ -5335,7 +5331,7 @@ import { passwordPolicyChecks } from "./password.js";
             updateReviewInboxBadge();
             document.getElementById("reviewInboxSubtitle").textContent = mayDecide
                 ? "Submitted projects awaiting a decision, with the full review thread."
-                : "Submissions and their review thread. CPDC or IT administrators decide.";
+                : "Submissions and their review thread. CPDC administrators decide.";
             container.textContent = "";
             document.getElementById("reviewInboxEmpty").classList.toggle("hidden", pending.length > 0);
             for (const entry of pending) container.appendChild(buildReviewCard(entry, mayDecide));

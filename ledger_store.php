@@ -880,7 +880,7 @@ function store_carry_forward(PDO $db, array $user, int $fromYear, int $toYear): 
  */
 function store_clear_active_aips(PDO $db, array $user, int $expectedYear): array
 {
-    aip_require($user, 'aip.delete', 'Only an IT administrator can clear AIP ledger entries.');
+    aip_require($user, 'aip.delete', 'Only CPDC administrators can clear AIP ledger entries.');
     $year = store_active_fiscal_year($db);
     if ($expectedYear !== $year) {
         throw new ConflictException('The active fiscal year changed. Refresh the page and confirm the current year before clearing AIPs.');
@@ -981,7 +981,7 @@ function store_clear_active_aips(PDO $db, array $user, int $expectedYear): array
  */
 function store_clear_active_budgets(PDO $db, array $user, int $expectedYear): array
 {
-    aip_require($user, 'budget.delete.bulk', 'Only IT administrators can clear all Executive Budget entries.');
+    aip_require($user, 'budget.delete.bulk', 'Only Budget administrators can clear all Executive Budget entries.');
     $year = store_active_fiscal_year($db);
     if ($expectedYear !== $year) {
         throw new ConflictException('The active fiscal year changed. Refresh the page and confirm the current year before clearing budget entries.');

@@ -27,6 +27,35 @@ export function displayFundingSource(value) {
     return String(value || "").replace(/^(?:AIP:\s*)+/i, "").trim();
 }
 
+/**
+ * The key an office filter compares a row by: the canonical office code when the row has one,
+ * otherwise the display name. Codes are what scope an encoder and what the server stores, so a
+ * filter must compare them, not the free-text name a row happened to be typed with. Rows saved
+ * before offices were coded have no code, and fall back to their name rather than disappearing
+ * from every office filter.
+ */
+export function entryOfficeKey(entry) {
+    const code = String((entry && entry.officeCode) || "").trim();
+    return code || String((entry && entry.officeDepartment) || "").trim();
+}
+
+/**
+ * The choices for an office filter: one per distinct office key, labelled with the office name.
+ * Keyed by code so two spellings of one office cannot show up as two separate filters.
+ */
+export function officeFilterOptions(entries) {
+    const options = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        const key = entryOfficeKey(entry);
+        if (!key) continue;
+        const label = String((entry && entry.officeDepartment) || "").trim() || key;
+        if (!options.has(key)) options.set(key, label);
+    }
+    return [...options.entries()]
+        .map(([value, label]) => ({ value, label }))
+        .sort((left, right) => compareOfficeNames(left.label, right.label));
+}
+
 /** Matches one entry against the ledger filter controls' values. */
 export function matchesLedgerFilters(entry, filters) {
     const search = String((filters && filters.search) || "").toLowerCase();
@@ -41,7 +70,7 @@ export function matchesLedgerFilters(entry, filters) {
         || String(entry.officeDepartment || "").toLowerCase().includes(search);
     if (!matchSearch) return false;
     if (status !== "ALL" && entry.status !== status) return false;
-    if (department !== "ALL" && entry.officeDepartment !== department) return false;
+    if (department !== "ALL" && entryOfficeKey(entry) !== department) return false;
     if (funding !== "ALL" && displayFundingSource(entry.fundingSource) !== displayFundingSource(funding)) return false;
 
     const adaptation = Number(entry.ccAdaptation) || 0;

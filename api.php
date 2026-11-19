@@ -265,7 +265,7 @@ try {
     }
 
     if ($action === 'budgets' && $method === 'GET') {
-        aip_require($user, 'view.budget', 'Budget dashboard access is restricted to CPDC, Budget, and IT administrators.');
+        aip_require($user, 'view.budget', 'Budget dashboard access is restricted to CPDC and Budget administrators.');
         $year = store_resolve_fiscal_year($db, $_GET['year'] ?? null);
         reply(['entries' => store_budgets($db, $year), 'fiscalYear' => $year]);
     }
@@ -492,7 +492,7 @@ try {
 
     if ($action === 'clear-active-aips' && $method === 'POST') {
         verify_csrf();
-        aip_require($user, 'aip.delete', 'Only IT administrators can clear AIP ledger entries.');
+        aip_require($user, 'aip.delete', 'Only CPDC administrators can clear AIP ledger entries.');
         $payload = input();
         $expectedYear = filter_var($payload['fiscalYear'] ?? null, FILTER_VALIDATE_INT);
         if ($expectedYear === false || $expectedYear === null) {
@@ -503,7 +503,7 @@ try {
 
     if ($action === 'clear-active-budgets' && $method === 'POST') {
         verify_csrf();
-        aip_require($user, 'budget.delete.bulk', 'Only IT administrators can clear all Executive Budget entries.');
+        aip_require($user, 'budget.delete.bulk', 'Only Budget administrators can clear all Executive Budget entries.');
         $payload = input();
         $expectedYear = filter_var($payload['fiscalYear'] ?? null, FILTER_VALIDATE_INT);
         if ($expectedYear === false || $expectedYear === null) {

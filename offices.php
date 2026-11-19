@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * The canonical 29-office list.
+ * The canonical 32-office list.
  *
  * Codes and titles are taken verbatim from the official FY 2026
  * `PPA-MonitoringForm_FY2026` workbook, which ships one sheet per office, matching the
@@ -26,6 +26,13 @@ function aip_offices(): array
         ['code' => 'CAdmin', 'name' => 'Office of the City Administrator', 'sector' => 'General Public'],
         ['code' => 'OCHRMO', 'name' => 'Office of the City Human Resources Management Officer', 'sector' => 'General Public'],
         ['code' => 'CPDO', 'name' => 'Office of the City Planning and Development Coordinator', 'sector' => 'General Public'],
+        // CPD, OCPDC and OCPDO are three separate departments in the owner's structure, not
+        // spellings of CPDO. Their titles below are provisional: the code is appended so that
+        // each name is unique and a typed code still resolves to its own office. Replace the
+        // title (not the code) once the official names are confirmed.
+        ['code' => 'CPD', 'name' => 'City Planning and Development (CPD)', 'sector' => 'General Public'],
+        ['code' => 'OCPDC', 'name' => 'Office of the City Planning and Development Coordinator (OCPDC)', 'sector' => 'General Public'],
+        ['code' => 'OCPDO', 'name' => 'Office of the City Planning and Development Officer (OCPDO)', 'sector' => 'General Public'],
         ['code' => 'OCBO', 'name' => 'Office of the City Budget Officer', 'sector' => 'General Public'],
         ['code' => 'OCT', 'name' => 'Office of the City Treasurer', 'sector' => 'General Public'],
         ['code' => 'OAcct', 'name' => 'Office of the City Accountant', 'sector' => 'General Public'],
@@ -84,8 +91,11 @@ function aip_office_aliases(): array
         'ocmdps' => 'CMO',
         'ocmabeu' => 'CMO',
         'ocvmosp' => 'OCVM.SP',
-        'cpd' => 'CPDO',
-        'ocpdc' => 'CPDO',
+        // `cpd` and `ocpdc` used to resolve to CPDO. That silently coded two distinct
+        // departments as a third one -- and because office_code scopes an encoder's authority
+        // and is embedded in every new reference code, the mistake was invisible in the register
+        // and wrong in the permissions. A typed code now matches its own office first, and no
+        // alias may merge two offices the owner treats as separate.
         'obo' => 'OCBO',
         'oacct' => 'OAcct',
         'ocacct' => 'OAcct',
@@ -148,9 +158,18 @@ function aip_find_office(string $department): ?array
             return $office;
         }
     }
+    // A title that two offices share identifies neither of them. The list is checked for that
+    // before the answer is used, so adding an office cannot quietly shadow another one.
+    $nameOwners = [];
+    foreach ($offices as $office) {
+        $normalised = aip_normalize_office($office['name']);
+        if ($normalised !== '') {
+            $nameOwners[$normalised] = ($nameOwners[$normalised] ?? 0) + 1;
+        }
+    }
     foreach ($offices as $office) {
         if ($needle === aip_normalize_office($office['name'])) {
-            return $office;
+            return ($nameOwners[$needle] ?? 0) === 1 ? $office : null;
         }
     }
     $parts = preg_split('/\s*(?:\/|,|&|\band\b)\s*/i', $trimmed) ?: [];
@@ -172,18 +191,15 @@ function aip_find_office(string $department): ?array
     $matches = [];
     foreach ($offices as $office) {
         $name = aip_normalize_office($office['name']);
-        if ($name !== '' && (str_contains($name, $needle) || str_contains($needle, $name))) {
+        if ($name === '' || $nameOwners[$name] !== 1) {
+            // A shared title cannot single out an office, so it never counts as a match.
+            continue;
+        }
+        if (str_contains($name, $needle) || str_contains($needle, $name)) {
             $matches[] = $office;
         }
     }
-    if (count($matches) === 1) {
-        return $matches[0];
-    }
-    if ($matches !== []) {
-        return null;
-    }
-
-    return null;
+    return count($matches) === 1 ? $matches[0] : null;
 }
 
 /** The office code for a department title, or null when it cannot be resolved unambiguously. */

@@ -94,7 +94,9 @@ let phpArguments = [];
 
 /** Runs a PHP snippet against the project's own configuration, the way tests/smoke.sh does. */
 function php(code) {
-    const result = spawnSync("php", ["-r", code, ROOT, ...phpArguments], { encoding: "utf8", cwd: ROOT });
+    // The CLI binary is not always on PATH (XAMPP installs it under /opt/lampp/bin), so the run
+    // takes it from PHP when the shell provides one.
+    const result = spawnSync(process.env.PHP || "php", ["-r", code, ROOT, ...phpArguments], { encoding: "utf8", cwd: ROOT });
     if (result.status !== 0) throw new Error("php failed: " + (result.stderr || result.stdout || "").trim());
     return (result.stdout || "").trim();
 }

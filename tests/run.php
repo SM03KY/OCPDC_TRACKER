@@ -1094,8 +1094,10 @@ $tests['CPDC has city-wide authoring and repairs legacy rows, and IT has none'] 
 // offices.php -- resolving a department title to a canonical code
 // ---------------------------------------------------------------------------------------------
 $tests['the canonical office list is complete and unique'] = function (): void {
-    check_same(29, count(aip_offices()), 'the list holds the offices of the FY 2026 workbook');
-    check_same(29, count(array_unique(aip_office_codes())), 'office codes are unique');
+    // 32, not the 29 the workbook prints: CPD, OCPDC and OCPDO are three distinct departments in
+    // the owner's structure, so they are listed as their own offices rather than folded into CPDO.
+    check_same(32, count(aip_offices()), 'the list holds every office, including the three planning offices');
+    check_same(32, count(array_unique(aip_office_codes())), 'office codes are unique');
     check(aip_office_exists(aip_budget_office_code()), 'the budget office code is part of the list');
     foreach (aip_offices() as $office) {
         check($office['code'] !== '' && $office['name'] !== '', 'every office has a code and a title');
@@ -1120,6 +1122,49 @@ $tests['a department title resolves to its office, or to nothing at all'] = func
     check_same(null, office_code_for_department('Some Office We Invented'), 'an invented office resolves to nothing');
     check_same(null, office_code_for_department('Office of the City'), 'an ambiguous fragment resolves to nothing');
     check_same(null, office_code_for_department('   '), 'a blank office resolves to nothing');
+};
+
+$tests['CPD, OCPDC and OCPDO are separate offices, never spellings of CPDO'] = function (): void {
+    // `cpd` and `ocpdc` used to be aliases for CPDO, so a row typed as one planning office was
+    // coded as another and handed to that office's encoder. Each code and title must now resolve
+    // to its own office, and the CPDO title must still reach CPDO.
+    foreach (['CPD', 'OCPDC', 'OCPDO', 'CPDO'] as $code) {
+        check_same($code, office_code_for_department($code), $code . ' resolves to itself when typed as a code');
+        check_same($code, office_code_for_department(strtolower($code)), $code . ' resolves to itself in lower case');
+        check_same($code, office_code_for_department(aip_office_name($code)), $code . ' resolves to itself from its own title');
+    }
+    check_same('CPDO', office_code_for_department('Office of the City Planning and Development Coordinator'), 'the CPDO title still resolves to CPDO');
+};
+
+$tests['an alias maps one spelling to one canonical office'] = function (): void {
+    $codes = aip_office_codes();
+    $codeByNormalised = array_combine(array_map('aip_normalize_office', $codes), $codes);
+    $aliases = aip_office_aliases();
+    check(count($aliases) > 0, 'the workbook abbreviations are declared');
+    foreach ($aliases as $alias => $code) {
+        check_same($alias, aip_normalize_office($alias), 'the alias ' . $alias . ' is stored in normalised form');
+        check(in_array($code, $codes, true), 'the alias ' . $alias . ' points at a canonical office');
+        // An alias may repeat a canonical code spelling ('oacct' for OAcct) only when it points
+        // at that same office; it must never redirect one office's spelling to another office.
+        check(($codeByNormalised[$alias] ?? $code) === $code, 'the alias ' . $alias . ' does not shadow another office\'s code');
+        // A second alias may repeat the target office's own spelling, but must not redirect it.
+        $chained = $aliases[aip_normalize_office($code)] ?? null;
+        check($chained === null || $chained === $code, 'the alias ' . $alias . ' does not chain to another office');
+    }
+};
+
+$tests['no office resolves to another office'] = function (): void {
+    $offices = aip_offices();
+    $byCode = [];
+    $byTitle = [];
+    foreach ($offices as $office) {
+        $byCode[$office['code']] = office_code_for_department($office['code']);
+        $byTitle[$office['code']] = office_code_for_department($office['name']);
+        check_same($office['code'], $byCode[$office['code']], 'the code ' . $office['code'] . ' resolves to its own office');
+        check_same($office['code'], $byTitle[$office['code']], 'the title of ' . $office['code'] . ' resolves to its own office');
+    }
+    check_same(count($offices), count(array_unique($byCode)), 'no two offices resolve to the same code');
+    check_same(count($offices), count(array_unique($byTitle)), 'no two offices resolve to the same title');
 };
 
 $tests['an office assignment must be a canonical code'] = function (): void {
@@ -2005,6 +2050,44 @@ $tests['a comparison names its pair in the query, the file and the CSV'] = funct
     check(str_contains($csv, 'Utilization Change (pp)'), 'with the utilization movement');
     check(str_contains($csv, 'Released Change') && str_contains($csv, 'Obligated Change'), 'and the released and obligated movement beside it');
     check(str_contains($csv, '50.00') && str_contains($csv, '25.00'), 'and both years\' utilization as numbers');
+};
+
+// ---------------------------------------------------------------------------------------------
+// Guard messages
+// ---------------------------------------------------------------------------------------------
+$tests['a guard message names only a role that holds the capability it guards'] = function (): void {
+    // A refusal is copy the user reads, so it has to describe the rule the server enforces. The
+    // seven-role vocabulary survived longest in these strings: a message promising the program to
+    // IT administration outlived the matrix change that took it away. This pins the two together.
+    $retired = ['ADMIN', 'APPROVER', 'OFFICE_ENCODER', 'OFFICE_ADMIN', 'MONITOR', 'AUDITOR'];
+    $sources = [
+        'api.php' => (string)file_get_contents(__DIR__ . '/../api.php'),
+        'ledger_store.php' => (string)file_get_contents(__DIR__ . '/../ledger_store.php'),
+    ];
+    $found = 0;
+    foreach ($sources as $file => $source) {
+        preg_match_all("/aip_require\\(\\\$user, '([^']+)', '([^']+)'\\)/", $source, $matches, PREG_SET_ORDER);
+        foreach ($matches as $match) {
+            $found++;
+            $capability = (string)$match[1];
+            $message = (string)$match[2];
+            foreach ($retired as $role) {
+                check(
+                    preg_match('/\\b' . $role . '\\b/i', $message) !== 1,
+                    $file . ' names the retired role ' . $role . ' in a guard message: "' . $message . '"'
+                );
+            }
+            // A message that names IT administration has to guard something IT administration
+            // really does, or the refusal points the user at a role that would be refused too.
+            if (preg_match('/\\bIT administrator/i', $message) === 1) {
+                check(
+                    aip_role_allows(office_user('IT_ADMIN'), $capability),
+                    $file . ' tells the user IT administration can "' . $capability . '", but the matrix says it cannot'
+                );
+            }
+        }
+    }
+    check($found >= 10, 'the literal guard calls in api.php and ledger_store.php were found (' . $found . ')');
 };
 
 // ---------------------------------------------------------------------------------------------

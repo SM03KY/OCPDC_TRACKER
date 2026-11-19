@@ -18,7 +18,7 @@ import {
     validateAipFormFields,
     formProgress
 } from "../../assets/js/review.js";
-import { entryTotal, matchesLedgerFilters, compareOfficeNames, compareAipEntriesByOffice, buildAipEntryFields, draftKey } from "../../assets/js/ledger.js";
+import { entryTotal, matchesLedgerFilters, compareOfficeNames, compareAipEntriesByOffice, buildAipEntryFields, draftKey, entryOfficeKey, officeFilterOptions } from "../../assets/js/ledger.js";
 import { REPORT_TYPES, REPORT_GROUPS, reportTypeMeta, reportNeedsCompareYear, defaultCompareYear, buildReportQuery, reportPrintHref, reportCsvHref, formatReportValue } from "../../assets/js/reports.js";
 import { budgetPlanCategories, getBudgetPlan, getLinkedPpaBudgetSummary, validateBudgetPlan, getCpdoAdjustedAppropriation, getCpdoObligationTotal, getBudgetPerformance, buildExecutiveBudgetEntryActions } from "../../assets/js/budget.js";
 import { capabilityAllows, officeOwnsRow, aipEntryOfficeOptions, orderedFiscalYears, fiscalYearLocked } from "../../assets/js/session.js";
@@ -165,6 +165,24 @@ test("the ledger filters match search, status, office, funding and climate", () 
     assert.ok(matchesLedgerFilters(entry, { search: "", status: "POSTED", department: "ALL", funding: "ALL", climate: "ADAPTATION" }));
     assert.ok(!matchesLedgerFilters(entry, { search: "", status: "DRAFT", department: "ALL", funding: "ALL", climate: "ALL" }));
     assert.ok(!matchesLedgerFilters(entry, { search: "", status: "ALL", department: "ALL", funding: "ALL", climate: "NONE" }));
+});
+
+test("the ledger office filter compares canonical office codes, not typed names", () => {
+    const health = { officeCode: "OCHO", officeDepartment: "Office of the City Health Officer" };
+    const healthTyped = { officeCode: "OCHO", officeDepartment: "City Health Officer (Main)" };
+    const engineer = { officeCode: "OCE", officeDepartment: "Office of the City Engineer" };
+    const uncoded = { officeDepartment: "Office of the City Health Officer" };
+    assert.equal(entryOfficeKey(health), "OCHO");
+    assert.equal(entryOfficeKey(uncoded), "Office of the City Health Officer");
+    const filters = { search: "", status: "ALL", department: "OCHO", funding: "ALL", climate: "ALL" };
+    assert.ok(matchesLedgerFilters(health, filters));
+    // The same code matches however the row's office was spelled when it was typed.
+    assert.ok(matchesLedgerFilters(healthTyped, filters));
+    assert.ok(!matchesLedgerFilters(engineer, filters));
+    // One option per office code, so one office cannot appear as two filters.
+    const options = officeFilterOptions([health, healthTyped, engineer, uncoded]);
+    assert.deepEqual(options.map(option => option.value), ["OCE", "OCHO", "Office of the City Health Officer"]);
+    assert.equal(options.find(option => option.value === "OCHO").label, "Office of the City Health Officer");
 });
 
 test("AIP entries sort by office and natural reference code", () => {

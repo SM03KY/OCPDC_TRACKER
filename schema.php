@@ -225,7 +225,7 @@ function apply_ledger_schema_migration(PDO $db): array
         $applied[] = 'executive_budget_entries.revision added';
     }
 
-    // --- offices: the canonical 29-office list -------------------------------------------
+    // --- offices: the canonical office list -----------------------------------------------
     // A table rather than a PHP constant alone: the account assignment references it with a
     // foreign key, and the ledger rows store the code so a report can group by office without
     // re-parsing the free-text department field.

@@ -109,13 +109,13 @@ cleanup() {
   # The throttle account's failed attempts are always removed: throttling writes to a table this
   # app owns, so they are residue even when the script ran against credentials it did not create.
   # The invented accounts are only removed when the script created them.
-  php -r '
+  "${PHP:-php}" -r '
     try {
       require $argv[1] . "/config.php";
       $db = ledger_database_connection();
       $accounts = $argv[2] !== "" ? [$argv[2]] : [];
       if ($argv[3] === "1") {
-        $accounts = array_merge($accounts, ["aip_smoke", "aip_smoke_forced", "aip_smoke_expired", "aip_smoke_encoder", "aip_smoke_office_encoder", "aip_smoke_office_admin", "aip_smoke_approver", "aip_smoke_monitor", "aip_smoke_auditor"]);
+        $accounts = array_merge($accounts, ["aip_smoke", "aip_smoke_forced", "aip_smoke_expired", "aip_smoke_encoder", "aip_smoke_office_encoder", "aip_smoke_office_admin", "aip_smoke_approver", "aip_smoke_monitor", "aip_smoke_auditor", "aip_smoke_it"]);
       }
       $attempts = $db->prepare("DELETE FROM login_attempts WHERE username = ?");
       $users = $db->prepare("DELETE FROM users WHERE username = ?");
@@ -186,27 +186,29 @@ if [ -z "$SMOKE_USER" ]; then
   SMOKE_USER="aip_smoke"
   SMOKE_PASS="SmokeTest1!x"
   BOOTSTRAPPED=1
-  php -r '
+  "${PHP:-php}" -r '
     $root = $argv[1];
     require $root . "/config.php";
     $db = ledger_database_connection();
-    $accounts = ["aip_smoke", "aip_smoke_forced", "aip_smoke_expired", "aip_smoke_encoder", "aip_smoke_office_encoder", "aip_smoke_office_admin", "aip_smoke_approver", "aip_smoke_monitor", "aip_smoke_auditor"];
+    $accounts = ["aip_smoke", "aip_smoke_forced", "aip_smoke_expired", "aip_smoke_encoder", "aip_smoke_office_encoder", "aip_smoke_office_admin", "aip_smoke_approver", "aip_smoke_monitor", "aip_smoke_auditor", "aip_smoke_it"];
     $clean = $db->prepare("DELETE FROM users WHERE username = ?");
     $attempts = $db->prepare("DELETE FROM login_attempts WHERE username = ?");
     foreach ($accounts as $account) { $attempts->execute([$account]); $clean->execute([$account]); }
-    // office_code is what scopes an encoder to its department, so the smoke administrator is
-    // assigned the same office as the entry it writes; without one it could not write any AIP.
+    // Five roles, as the capability matrix defines them. office_code is what scopes an encoder to
+    // its department, so the planning administrator and the encoders carry the office of the rows
+    // they write; the city-wide and administrative roles carry none.
     $insert = $db->prepare("INSERT INTO users (username, display_name, role, office_code, password_hash, is_active, must_change_password, temp_password_expires_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)");
     $password = password_hash("SmokeTest1!x", PASSWORD_DEFAULT);
-    $insert->execute(["aip_smoke", "Smoke Test", "ADMIN", "CPDO", $password, 0, null]);
-    $insert->execute(["aip_smoke_forced", "Smoke Forced", "ADMIN", "CPDO", password_hash("ForcedTemp1!x", PASSWORD_DEFAULT), 1, gmdate("Y-m-d H:i:s", time() + 172800)]);
-    $insert->execute(["aip_smoke_expired", "Smoke Expired", "ADMIN", "CPDO", password_hash("ExpiredTemp1!x", PASSWORD_DEFAULT), 1, gmdate("Y-m-d H:i:s", time() - 3600)]);
+    $insert->execute(["aip_smoke", "Smoke Test", "CPDC_ADMIN", "CPDO", $password, 0, null]);
+    $insert->execute(["aip_smoke_forced", "Smoke Forced", "CPDC_ADMIN", "CPDO", password_hash("ForcedTemp1!x", PASSWORD_DEFAULT), 1, gmdate("Y-m-d H:i:s", time() + 172800)]);
+    $insert->execute(["aip_smoke_expired", "Smoke Expired", "CPDC_ADMIN", "CPDO", password_hash("ExpiredTemp1!x", PASSWORD_DEFAULT), 1, gmdate("Y-m-d H:i:s", time() - 3600)]);
     $insert->execute(["aip_smoke_encoder", "Smoke Encoder", "ENCODER", "CPDO", $password, 0, null]);
-    $insert->execute(["aip_smoke_office_encoder", "Smoke Office Encoder", "OFFICE_ENCODER", "OCBO", $password, 0, null]);
-    $insert->execute(["aip_smoke_office_admin", "Smoke Office Admin", "OFFICE_ADMIN", "CPDO", $password, 0, null]);
-    $insert->execute(["aip_smoke_approver", "Smoke Approver", "APPROVER", null, $password, 0, null]);
-    $insert->execute(["aip_smoke_monitor", "Smoke Monitor", "MONITOR", null, $password, 0, null]);
-    $insert->execute(["aip_smoke_auditor", "Smoke Auditor", "AUDITOR", null, $password, 0, null]);
+    $insert->execute(["aip_smoke_office_encoder", "Smoke Office Encoder", "ENCODER", "OCBO", $password, 0, null]);
+    $insert->execute(["aip_smoke_office_admin", "Smoke Office Admin", "CPDC_ADMIN", "CPDO", $password, 0, null]);
+    $insert->execute(["aip_smoke_approver", "Smoke Approver", "BUDGET_ADMIN", "OCBO", $password, 0, null]);
+    $insert->execute(["aip_smoke_monitor", "Smoke Monitor", "MONITORING", null, $password, 0, null]);
+    $insert->execute(["aip_smoke_auditor", "Smoke Auditor", "MONITORING", null, $password, 0, null]);
+    $insert->execute(["aip_smoke_it", "Smoke IT Admin", "IT_ADMIN", null, $password, 0, null]);
     echo "temporary smoke accounts created\n";
   ' "$(cd "$(dirname "$0")/.." && pwd)"
   if [ $? -ne 0 ]; then echo "Could not create the temporary smoke accounts (is MySQL running?)."; exit 2; fi
@@ -768,7 +770,8 @@ assert_eq "the system reset is refused without AIP_ALLOW_RESET (403)" "$(status_
 RESULT="$(request GET me)"
 assert_eq "me ships the capability map" "$(body_of "$RESULT" | jsonq 'o.capabilities["manage.users"]')" "true"
 assert_eq "me ships the audit capability" "$(body_of "$RESULT" | jsonq 'o.capabilities["view.audit"]')" "true"
-assert_eq "me ships the canonical office list" "$(body_of "$RESULT" | jsonq 'o.offices.length')" "29"
+# 32: the workbook's 29 sheets plus CPD, OCPDC and OCPDO, which are separate departments there.
+assert_eq "me ships the canonical office list" "$(body_of "$RESULT" | jsonq 'o.offices.length')" "32"
 assert_eq "me reports this account's office assignment" "$(body_of "$RESULT" | jsonq 'o.user.officeCode')" "CPDO"
 
 # Requirement 4: an administrator may edit the AIP only for the office it is assigned to. The
