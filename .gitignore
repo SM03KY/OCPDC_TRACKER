@@ -1,5 +1,6 @@
 # Local database credentials, never committed.
 config.local.php
+.env
 
 # Office lock files.
 ~$*

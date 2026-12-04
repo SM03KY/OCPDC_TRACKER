@@ -1,0 +1,16 @@
+.git
+.gitignore
+.freebuff
+.env
+.env.*
+config.local.php
+Dockerfile
+docker-compose.yml
+Caddyfile
+DOCKER_DEPLOY.md
+CREDITS.md
+docs
+tests
+*.log
+~$*
+*.csv

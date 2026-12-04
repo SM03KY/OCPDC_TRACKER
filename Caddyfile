@@ -1,0 +1,8 @@
+{$APP_DOMAIN::80} {
+    encode zstd gzip
+
+    reverse_proxy app:80 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+}

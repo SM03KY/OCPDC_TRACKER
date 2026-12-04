@@ -1,0 +1,69 @@
+services:
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      MARIADB_DATABASE: ${AIP_DB_NAME:-annual_investment_program_ledger}
+      MARIADB_USER: ${AIP_DB_USER:-aip_user}
+      MARIADB_PASSWORD: ${AIP_DB_PASSWORD:?Set AIP_DB_PASSWORD in .env}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - aip_internal
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      AIP_DB_HOST: db
+      AIP_DB_NAME: ${AIP_DB_NAME:-annual_investment_program_ledger}
+      AIP_DB_USER: ${AIP_DB_USER:-aip_user}
+      AIP_DB_PASSWORD: ${AIP_DB_PASSWORD:?Set AIP_DB_PASSWORD in .env}
+      AIP_DEBUG: ${AIP_DEBUG:-0}
+    networks:
+      - aip_internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/login.php >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - aip_internal
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  aip_internal:
+    driver: bridge
