@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * Exception analysis for the analytics dashboard.
  *
- * Pure on purpose: it takes the AIP entries and returns the KPI block plus one exception row
+ * Pure on purpose: it takes the AIP entries and returns the KPI block plus one analytics row
  * per posted PPA. No database, no session, so the rules can be unit-tested directly. The
  * four rules are the ones the old prototype's reporting layer used, computed from the data
  * this build already stores (budget plan, quarterly performance, physical output, register).
@@ -124,15 +124,35 @@ function analytics_entry_is_in_office(array $entry, string $officeCode): bool
     return is_string($entryOffice) && $entryOffice !== '' && strcasecmp($entryOffice, $officeCode) === 0;
 }
 
+function analytics_normalize_aip_reference(mixed $value): string
+{
+    $reference = strtoupper(trim(is_string($value) ? $value : ''));
+    return preg_replace('/[^A-Z0-9]/', '', $reference) ?? '';
+}
+
+function analytics_aip_reference_key(string $officeCode, string $reference): string
+{
+    $normalizedReference = analytics_normalize_aip_reference($reference);
+    $normalizedOffice = strtoupper(trim($officeCode));
+    return $normalizedOffice === '' || $normalizedReference === ''
+        ? ''
+        : $normalizedOffice . "\0" . $normalizedReference;
+}
+
 /**
- * Builds the analytics report from a list of AIP entries. Only POSTED entries count; a draft
- * or pending project has no official figures to compare.
+ * Builds the analytics report from posted AIP entries and optional financial data keyed by
+ * office and AIP reference. Draft or pending projects have no official figures to compare.
  *
  * `$officeCode` limits the report to one implementing office; null reports on the whole city.
  * The scope is a ceiling applied here rather than in the caller, so every figure in the answer --
- * the KPIs as much as the flagged rows -- describes only the rows that were actually visible.
+ * the KPIs as much as the PPA rows -- describes only the rows that were actually visible.
  */
-function analytics_report(array $entries, ?string $officeCode = null): array
+function analytics_report(
+    array $entries,
+    ?string $officeCode = null,
+    array $officeObligationsByReference = [],
+    array $officeAppropriationsByReference = []
+): array
 {
     $thresholds = analytics_thresholds();
     $kpis = [
@@ -149,6 +169,20 @@ function analytics_report(array $entries, ?string $officeCode = null): array
         'flagged' => 0,
     ];
     $rows = [];
+    $referenceCounts = [];
+    foreach ($entries as $entry) {
+        if (($entry['status'] ?? '') !== 'POSTED'
+            || ($officeCode !== null && !analytics_entry_is_in_office($entry, $officeCode))) {
+            continue;
+        }
+        $referenceKey = analytics_aip_reference_key(
+            (string)($entry['officeCode'] ?? ''),
+            (string)($entry['aipRefCode'] ?? '')
+        );
+        if ($referenceKey !== '') {
+            $referenceCounts[$referenceKey] = ($referenceCounts[$referenceKey] ?? 0) + 1;
+        }
+    }
 
     foreach ($entries as $entry) {
         if (($entry['status'] ?? '') !== 'POSTED') {
@@ -158,9 +192,36 @@ function analytics_report(array $entries, ?string $officeCode = null): array
             continue;
         }
 
+        $referenceKey = analytics_aip_reference_key(
+            (string)($entry['officeCode'] ?? ''),
+            (string)($entry['aipRefCode'] ?? '')
+        );
+        $hasUniqueReference = $referenceKey !== '' && ($referenceCounts[$referenceKey] ?? 0) === 1;
+        $linkedAnnualBudget = $hasUniqueReference
+            ? max(0.0, (float)($officeAppropriationsByReference[$referenceKey] ?? 0.0))
+            : 0.0;
         $appropriation = analytics_appropriation($entry);
-        $released = analytics_performance_totals($entry, 'released');
-        $obligated = analytics_performance_totals($entry, 'obligated');
+        if ($appropriation <= 0.0 && $linkedAnnualBudget > 0.0) {
+            $appropriation = $linkedAnnualBudget;
+        }
+        $released = $linkedAnnualBudget > 0.0 ? $linkedAnnualBudget : $appropriation;
+        $hasLinkedOfficeObligation = $hasUniqueReference
+            && array_key_exists($referenceKey, $officeObligationsByReference);
+        $ooeObligated = $hasLinkedOfficeObligation
+            ? max(0.0, (float)$officeObligationsByReference[$referenceKey])
+            : 0.0;
+        $register = analytics_register_totals($entry);
+        $performanceObligated = analytics_performance_totals($entry, 'obligated');
+        if ($ooeObligated > 0.0) {
+            $obligated = $ooeObligated;
+            $obligationSource = 'OoE';
+        } elseif ($register['obligated'] > 0.0) {
+            $obligated = $register['obligated'];
+            $obligationSource = 'PPA Monitoring';
+        } else {
+            $obligated = $performanceObligated;
+            $obligationSource = 'AIP Performance';
+        }
         $disbursed = analytics_performance_totals($entry, 'disbursed');
         $target = analytics_physical_totals($entry, 'target');
         $actual = analytics_physical_totals($entry, 'actual');
@@ -170,7 +231,6 @@ function analytics_report(array $entries, ?string $officeCode = null): array
                 $planned += (float)($quarter[$category] ?? 0);
             }
         }
-        $register = analytics_register_totals($entry);
         $climate = (float)($entry['ccAdaptation'] ?? 0) + (float)($entry['ccMitigation'] ?? 0);
 
         $utilization = $released > 0.0 ? $obligated / $released * 100.0 : null;
@@ -205,10 +265,6 @@ function analytics_report(array $entries, ?string $officeCode = null): array
         $kpis['actual'] += $actual;
         $kpis['climate'] += $climate;
 
-        if ($kinds === [] && $register['obligated'] <= 0.005 && $released <= 0.005) {
-            // Nothing recorded yet: not an exception, just no data. Still counted in the KPIs.
-            continue;
-        }
         if ($kinds !== []) {
             $kpis['flagged']++;
         }
@@ -224,6 +280,9 @@ function analytics_report(array $entries, ?string $officeCode = null): array
             'planned' => $planned,
             'released' => $released,
             'obligated' => $obligated,
+            'ooeLinked' => $hasLinkedOfficeObligation,
+            'ooeObligated' => $ooeObligated,
+            'obligationSource' => $obligationSource,
             'disbursed' => $disbursed,
             'unobligated' => $unobligated,
             'utilization' => $utilization,
@@ -234,12 +293,15 @@ function analytics_report(array $entries, ?string $officeCode = null): array
             'registerObligated' => $register['obligated'],
             'climate' => $climate,
             'kinds' => $kinds,
-            'severity' => in_array('over_obligation', $kinds, true) ? 'danger' : 'warning',
+            'severity' => in_array('over_obligation', $kinds, true)
+                ? 'danger'
+                : ($kinds === [] ? 'none' : 'warning'),
         ];
     }
 
     usort($rows, static function (array $left, array $right): int {
-        $severity = ($right['severity'] === 'danger' ? 1 : 0) <=> ($left['severity'] === 'danger' ? 1 : 0);
+        $severityOrder = ['danger' => 2, 'warning' => 1, 'none' => 0];
+        $severity = ($severityOrder[$right['severity']] ?? 0) <=> ($severityOrder[$left['severity']] ?? 0);
         if ($severity !== 0) {
             return $severity;
         }

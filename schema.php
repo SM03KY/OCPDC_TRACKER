@@ -195,13 +195,19 @@ function apply_ledger_schema_migration(PDO $db): array
                 fiscal_year INT UNSIGNED NOT NULL DEFAULT 2026,
                 implementing_office VARCHAR(160) NOT NULL,
                 budget_description VARCHAR(240) NOT NULL,
+                account_code VARCHAR(80) NOT NULL DEFAULT '',
+                aip_ref_office VARCHAR(160) NULL,
                 funding_source VARCHAR(80) NOT NULL,
                 personal_services DECIMAL(15,2) NOT NULL DEFAULT 0,
                 maintenance_operating DECIMAL(15,2) NOT NULL DEFAULT 0,
                 financial_expenses DECIMAL(15,2) NOT NULL DEFAULT 0,
                 capital_outlay DECIMAL(15,2) NOT NULL DEFAULT 0,
+                special_purpose_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
                 revision INT UNSIGNED NOT NULL DEFAULT 1,
                 remarks VARCHAR(1000) NOT NULL DEFAULT '',
+                expenditure_indexes LONGTEXT NULL,
+                adopted_at TIMESTAMP NULL DEFAULT NULL,
+                adopted_by INT UNSIGNED NULL,
                 created_by INT UNSIGNED NULL,
                 updated_by INT UNSIGNED NULL,
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -214,21 +220,184 @@ function apply_ledger_schema_migration(PDO $db): array
                     FOREIGN KEY (created_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
                 CONSTRAINT foreign_key_executive_budget_entries_updated_by
                     FOREIGN KEY (updated_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_executive_budget_entries_adopted_by
+                    FOREIGN KEY (adopted_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
                 CONSTRAINT foreign_key_executive_budget_entries_aip
                     FOREIGN KEY (aip_entry_identifier) REFERENCES ledger_entries(ledger_entry_identifier) ON DELETE RESTRICT
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
         $applied[] = 'executive_budget_entries created';
     }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'special_purpose_amount')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN special_purpose_amount DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER capital_outlay');
+        $db->exec(
+            "UPDATE executive_budget_entries
+             SET special_purpose_amount = personal_services + maintenance_operating + financial_expenses + capital_outlay
+             WHERE aip_entry_identifier IS NULL
+               AND funding_source IN ('20% Development Fund', 'LDRRMF (5% Calamity)', 'GAD Fund', 'Other Special Purpose Appropriation')
+               AND special_purpose_amount = 0"
+        );
+        $applied[] = 'executive_budget_entries.special_purpose_amount added and existing SPA allocations preserved';
+    }
     if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'revision')) {
         $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1 AFTER capital_outlay');
         $applied[] = 'executive_budget_entries.revision added';
     }
-
-    // --- offices: the canonical office list -----------------------------------------------
-    // A table rather than a PHP constant alone: the account assignment references it with a
-    // foreign key, and the ledger rows store the code so a report can group by office without
-    // re-parsing the free-text department field.
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'account_code')) {
+        $db->exec("ALTER TABLE executive_budget_entries ADD COLUMN account_code VARCHAR(80) NOT NULL DEFAULT '' AFTER budget_description");
+        $applied[] = 'executive_budget_entries.account_code added';
+        $legacyOfficeBudgetRows = $db->query("SELECT budget_entry_identifier, remarks FROM executive_budget_entries WHERE budget_entry_identifier LIKE 'budget-import-office-%' AND account_code = '' AND remarks LIKE '%account code %'")->fetchAll();
+        $saveLegacyAccountCode = $db->prepare('UPDATE executive_budget_entries SET account_code = ? WHERE budget_entry_identifier = ? AND account_code = \'\'');
+        foreach ($legacyOfficeBudgetRows as $legacyRow) {
+            if (preg_match('/(?:^|;\s*)account code\s+([^;]+)/i', (string)$legacyRow['remarks'], $matches) === 1) {
+                $accountCode = trim($matches[1]);
+                if ($accountCode !== '' && strlen($accountCode) <= 80) {
+                    $saveLegacyAccountCode->execute([$accountCode, $legacyRow['budget_entry_identifier']]);
+                }
+            }
+        }
+    }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'aip_ref_office')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN aip_ref_office VARCHAR(160) NULL AFTER account_code');
+        $applied[] = 'executive_budget_entries.aip_ref_office added';
+    }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'expenditure_indexes')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN expenditure_indexes LONGTEXT NULL AFTER remarks');
+        $applied[] = 'executive_budget_entries.expenditure_indexes added';
+    }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'adopted_at')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN adopted_at TIMESTAMP NULL DEFAULT NULL AFTER expenditure_indexes');
+        $applied[] = 'executive_budget_entries.adopted_at added';
+    }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'adopted_by')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN adopted_by INT UNSIGNED NULL AFTER adopted_at');
+        $applied[] = 'executive_budget_entries.adopted_by added';
+    }
+    if ($tableExists('executive_budget_entries')
+        && $columnExists('executive_budget_entries', 'adopted_by')
+        && !$foreignKeyExists('executive_budget_entries', 'adopted_by', 'users', 'user_identifier')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD CONSTRAINT foreign_key_executive_budget_entries_adopted_by FOREIGN KEY (adopted_by) REFERENCES users(user_identifier) ON DELETE SET NULL');
+        $applied[] = 'executive_budget_entries.adopted_by foreign key added';
+    }
+    if (!$tableExists('aip_annual_budgets')) {
+        $db->exec(
+            "CREATE TABLE aip_annual_budgets (
+                aip_entry_identifier VARCHAR(80) NOT NULL,
+                fiscal_year INT UNSIGNED NOT NULL,
+                personal_services DECIMAL(15,2) NOT NULL DEFAULT 0,
+                maintenance_operating DECIMAL(15,2) NOT NULL DEFAULT 0,
+                financial_expenses DECIMAL(15,2) NOT NULL DEFAULT 0,
+                capital_outlay DECIMAL(15,2) NOT NULL DEFAULT 0,
+                development_fund DECIMAL(15,2) NOT NULL DEFAULT 0,
+                ldrrmf DECIMAL(15,2) NOT NULL DEFAULT 0,
+                gad DECIMAL(15,2) NOT NULL DEFAULT 0,
+                other_spas DECIMAL(15,2) NOT NULL DEFAULT 0,
+                revision INT UNSIGNED NOT NULL DEFAULT 1,
+                adopted_at TIMESTAMP NULL DEFAULT NULL,
+                adopted_by INT UNSIGNED NULL,
+                created_by INT UNSIGNED NULL,
+                updated_by INT UNSIGNED NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (aip_entry_identifier, fiscal_year),
+                KEY index_aip_annual_budgets_fiscal_year (fiscal_year),
+                CONSTRAINT foreign_key_aip_annual_budgets_aip
+                    FOREIGN KEY (aip_entry_identifier) REFERENCES ledger_entries(ledger_entry_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_aip_annual_budgets_adopted_by
+                    FOREIGN KEY (adopted_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_aip_annual_budgets_created_by
+                    FOREIGN KEY (created_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_aip_annual_budgets_updated_by
+                    FOREIGN KEY (updated_by) REFERENCES users(user_identifier) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+        $applied[] = 'aip_annual_budgets created';
+    }
+    foreach ([
+        'development_fund' => 'Development Fund',
+        'ldrrmf' => 'LDRRMF',
+        'gad' => 'GAD',
+        'other_spas' => 'other SPAs',
+    ] as $column => $label) {
+        if ($tableExists('aip_annual_budgets') && !$columnExists('aip_annual_budgets', $column)) {
+            $db->exec('ALTER TABLE aip_annual_budgets ADD COLUMN ' . $column . ' DECIMAL(15,2) NOT NULL DEFAULT 0');
+            $applied[] = 'aip_annual_budgets.' . $label . ' added';
+        }
+    }
+    if ($tableExists('executive_budget_entries') && !$columnExists('executive_budget_entries', 'recap_aip_entry_identifier')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD COLUMN recap_aip_entry_identifier VARCHAR(80) NULL AFTER aip_entry_identifier');
+        $applied[] = 'executive_budget_entries.recap_aip_entry_identifier added';
+    }
+    if ($tableExists('executive_budget_entries')
+        && $columnExists('executive_budget_entries', 'recap_aip_entry_identifier')
+        && !$indexExists('executive_budget_entries', 'index_executive_budget_entries_recap_aip')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD KEY index_executive_budget_entries_recap_aip (recap_aip_entry_identifier)');
+        $applied[] = 'executive_budget_entries.recap_aip_entry_identifier index added';
+    }
+    if ($tableExists('executive_budget_entries')
+        && $columnExists('executive_budget_entries', 'recap_aip_entry_identifier')
+        && !$foreignKeyExists('executive_budget_entries', 'recap_aip_entry_identifier', 'ledger_entries', 'ledger_entry_identifier')) {
+        $db->exec('ALTER TABLE executive_budget_entries ADD CONSTRAINT foreign_key_executive_budget_entries_recap_aip FOREIGN KEY (recap_aip_entry_identifier) REFERENCES ledger_entries(ledger_entry_identifier) ON DELETE SET NULL');
+        $applied[] = 'executive_budget_entries.recap_aip_entry_identifier foreign key added';
+    }
+    if (!$tableExists('executive_budget_augmentations')) {
+        $db->exec(
+            "CREATE TABLE executive_budget_augmentations (
+                augmentation_identifier BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                fiscal_year INT UNSIGNED NOT NULL,
+                lender_budget_entry_identifier VARCHAR(80) NOT NULL,
+                borrower_budget_entry_identifier VARCHAR(80) NOT NULL,
+                expenditure_category VARCHAR(20) NOT NULL,
+                amount DECIMAL(15,2) NOT NULL,
+                remarks VARCHAR(1000) NOT NULL DEFAULT '',
+                status VARCHAR(20) NOT NULL DEFAULT 'APPROVED',
+                created_by INT UNSIGNED NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                decided_by INT UNSIGNED NULL,
+                decided_at TIMESTAMP NULL DEFAULT NULL,
+                PRIMARY KEY (augmentation_identifier),
+                KEY index_exec_budget_augmentations_lender (fiscal_year, lender_budget_entry_identifier, expenditure_category),
+                KEY index_exec_budget_augmentations_borrower (fiscal_year, borrower_budget_entry_identifier, expenditure_category),
+                KEY index_exec_budget_augmentations_status_year (fiscal_year, status),
+                CONSTRAINT foreign_key_exec_budget_augmentations_lender
+                    FOREIGN KEY (lender_budget_entry_identifier) REFERENCES executive_budget_entries(budget_entry_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_exec_budget_augmentations_borrower
+                    FOREIGN KEY (borrower_budget_entry_identifier) REFERENCES executive_budget_entries(budget_entry_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_exec_budget_augmentations_creator
+                    FOREIGN KEY (created_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_exec_budget_augmentations_decider
+                    FOREIGN KEY (decided_by) REFERENCES users(user_identifier) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+        $applied[] = 'executive_budget_augmentations created';
+    }
+    if ($tableExists('executive_budget_augmentations') && !$columnExists('executive_budget_augmentations', 'status')) {
+        $db->exec("ALTER TABLE executive_budget_augmentations ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'APPROVED' AFTER remarks");
+        $applied[] = 'executive_budget_augmentations.status added';
+    }
+    if ($tableExists('executive_budget_augmentations') && !$columnExists('executive_budget_augmentations', 'decided_by')) {
+        $db->exec('ALTER TABLE executive_budget_augmentations ADD COLUMN decided_by INT UNSIGNED NULL AFTER created_at');
+        $applied[] = 'executive_budget_augmentations.decided_by added';
+    }
+    if ($tableExists('executive_budget_augmentations') && !$columnExists('executive_budget_augmentations', 'decided_at')) {
+        $db->exec('ALTER TABLE executive_budget_augmentations ADD COLUMN decided_at TIMESTAMP NULL DEFAULT NULL AFTER decided_by');
+        $applied[] = 'executive_budget_augmentations.decided_at added';
+    }
+    if ($tableExists('executive_budget_augmentations')
+        && $columnExists('executive_budget_augmentations', 'status')
+        && !$indexExists('executive_budget_augmentations', 'index_exec_budget_augmentations_status_year')) {
+        $db->exec('ALTER TABLE executive_budget_augmentations ADD KEY index_exec_budget_augmentations_status_year (fiscal_year, status)');
+        $applied[] = 'executive_budget_augmentations status index added';
+    }
+    if ($tableExists('executive_budget_augmentations')
+        && $columnExists('executive_budget_augmentations', 'decided_by')
+        && !$foreignKeyExists('executive_budget_augmentations', 'decided_by', 'users', 'user_identifier')) {
+        $db->exec('ALTER TABLE executive_budget_augmentations ADD CONSTRAINT foreign_key_exec_budget_augmentations_decider FOREIGN KEY (decided_by) REFERENCES users(user_identifier) ON DELETE SET NULL');
+        $applied[] = 'executive_budget_augmentations.decided_by foreign key added';
+    }
+    // --- offices: the built-in and imported office directory -------------------------------
+    // A table rather than a PHP constant alone: account assignments reference it with a foreign
+    // key, and imported offices remain available to selectors and office-scoped access checks.
     if (!$tableExists('offices')) {
         $db->exec(
             "CREATE TABLE offices (
@@ -244,13 +413,165 @@ function apply_ledger_schema_migration(PDO $db): array
     $applied = array_merge($applied, ensure_ledger_identity_indexes($db));
     // Seeded on every pass so a corrected title or a newly created office reaches an existing
     // database without a hand-written UPDATE. Idempotent by primary key.
-    $officeCount = (int)$db->query('SELECT COUNT(*) FROM offices')->fetchColumn();
+    $canonicalOfficeCodes = array_column(aip_offices(), 'code');
+    $officePlaceholders = implode(',', array_fill(0, count($canonicalOfficeCodes), '?'));
+    $countCanonicalOffices = $db->prepare('SELECT COUNT(*) FROM offices WHERE office_code IN (' . $officePlaceholders . ')');
+    $countCanonicalOffices->execute($canonicalOfficeCodes);
+    $canonicalOfficeCount = (int)$countCanonicalOffices->fetchColumn();
     $seedOffice = $db->prepare('INSERT INTO offices (office_code, office_name, sector) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE office_name = VALUES(office_name), sector = VALUES(sector)');
     foreach (aip_offices() as $office) {
         $seedOffice->execute([$office['code'], $office['name'], $office['sector']]);
     }
-    if ($officeCount !== count(aip_offices())) {
+    if ($canonicalOfficeCount !== count($canonicalOfficeCodes)) {
         $applied[] = count(aip_offices()) . ' offices synchronised';
+    }
+
+    if (!$tableExists('office_expenditure_objects')) {
+        $db->exec(
+            "CREATE TABLE office_expenditure_objects (
+                office_expenditure_object_identifier BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                fiscal_year INT UNSIGNED NOT NULL,
+                office_code VARCHAR(20) NOT NULL,
+                expense_line VARCHAR(4) NOT NULL,
+                funding_source VARCHAR(80) NOT NULL DEFAULT 'General Fund',
+                account_code VARCHAR(80) NOT NULL,
+                account_expense VARCHAR(240) NOT NULL,
+                aip_ref_office VARCHAR(160) NULL,
+                annual_budget DECIMAL(15,2) NOT NULL DEFAULT 0,
+                expenditure_indexes LONGTEXT NULL,
+                revision INT UNSIGNED NOT NULL DEFAULT 1,
+                adopted_at TIMESTAMP NULL DEFAULT NULL,
+                adopted_by INT UNSIGNED NULL,
+                created_by INT UNSIGNED NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (office_expenditure_object_identifier),
+                UNIQUE KEY unique_office_expenditure_object (fiscal_year, office_code, expense_line, account_code, account_expense),
+                KEY index_office_expenditure_objects_creator (created_by),
+                CONSTRAINT foreign_key_office_expenditure_objects_office
+                    FOREIGN KEY (office_code) REFERENCES offices(office_code) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_office_expenditure_objects_creator
+                    FOREIGN KEY (created_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_office_expenditure_objects_adopted_by
+                    FOREIGN KEY (adopted_by) REFERENCES users(user_identifier) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+        $applied[] = 'office_expenditure_objects created';
+    }
+    if ($tableExists('office_expenditure_objects')) {
+        if (!$columnExists('office_expenditure_objects', 'funding_source')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN funding_source VARCHAR(80) NULL AFTER expense_line');
+            $db->exec(
+                "UPDATE office_expenditure_objects
+                 SET funding_source = CASE expense_line
+                    WHEN 'DEVF' THEN '20% Development Fund'
+                    WHEN 'LDRR' THEN 'LDRRMF (5% Calamity)'
+                    WHEN 'GAD' THEN 'GAD Fund'
+                    WHEN 'OTHR' THEN 'Other Special Purpose Appropriation'
+                    ELSE 'General Fund'
+                 END
+                 WHERE funding_source IS NULL"
+            );
+            $db->exec("ALTER TABLE office_expenditure_objects MODIFY COLUMN funding_source VARCHAR(80) NOT NULL DEFAULT 'General Fund'");
+            $applied[] = 'office_expenditure_objects.funding_source added and existing sources preserved';
+        }
+        if (!$columnExists('office_expenditure_objects', 'expenditure_indexes')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN expenditure_indexes LONGTEXT NULL AFTER account_expense');
+            $applied[] = 'office_expenditure_objects.expenditure_indexes added';
+        }
+        if (!$columnExists('office_expenditure_objects', 'annual_budget')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN annual_budget DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER account_expense');
+            $objects = $db->query(
+                'SELECT office_expenditure_object_identifier, expenditure_indexes
+                 FROM office_expenditure_objects'
+            )->fetchAll(PDO::FETCH_ASSOC);
+            $backfill = $db->prepare(
+                'UPDATE office_expenditure_objects
+                 SET annual_budget = ?
+                 WHERE office_expenditure_object_identifier = ?'
+            );
+            foreach ($objects as $object) {
+                $rawIndexes = $object['expenditure_indexes'];
+                $indexes = $rawIndexes === null || $rawIndexes === ''
+                    ? []
+                    : json_decode((string)$rawIndexes, true);
+                if (!is_array($indexes) || !valid_expenditure_indexes($indexes)) {
+                    throw new RuntimeException(
+                        'Cannot migrate annual budgets because office Object of Expenditure '
+                            . (int)$object['office_expenditure_object_identifier']
+                            . ' has invalid index data.'
+                    );
+                }
+                $annualBudget = array_sum(array_map(
+                    static fn(array $index): float => (float)$index['appropriation'],
+                    $indexes
+                ));
+                $backfill->execute([
+                    number_format($annualBudget, 2, '.', ''),
+                    (int)$object['office_expenditure_object_identifier'],
+                ]);
+            }
+            $applied[] = 'office_expenditure_objects.annual_budget added and existing index appropriations backfilled';
+        }
+        if (!$columnExists('office_expenditure_objects', 'aip_ref_office')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN aip_ref_office VARCHAR(160) NULL AFTER account_expense');
+            $applied[] = 'office_expenditure_objects.aip_ref_office added';
+        }
+        if (!$columnExists('office_expenditure_objects', 'revision')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1 AFTER expenditure_indexes');
+            $applied[] = 'office_expenditure_objects.revision added';
+        }
+        if (!$columnExists('office_expenditure_objects', 'adopted_at')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN adopted_at TIMESTAMP NULL DEFAULT NULL AFTER revision');
+            $applied[] = 'office_expenditure_objects.adopted_at added';
+        }
+        if (!$columnExists('office_expenditure_objects', 'adopted_by')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD COLUMN adopted_by INT UNSIGNED NULL AFTER adopted_at');
+            $applied[] = 'office_expenditure_objects.adopted_by added';
+        }
+        if ($columnExists('office_expenditure_objects', 'adopted_by')
+            && !$foreignKeyExists('office_expenditure_objects', 'adopted_by', 'users', 'user_identifier')) {
+            $db->exec('ALTER TABLE office_expenditure_objects ADD CONSTRAINT foreign_key_office_expenditure_objects_adopted_by FOREIGN KEY (adopted_by) REFERENCES users(user_identifier) ON DELETE SET NULL');
+            $applied[] = 'office_expenditure_objects.adopted_by foreign key added';
+        }
+    }
+    if (!$tableExists('budget_object_augmentations')) {
+        $db->exec(
+            "CREATE TABLE budget_object_augmentations (
+                augmentation_identifier BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                fiscal_year INT UNSIGNED NOT NULL,
+                lender_type VARCHAR(12) NOT NULL,
+                lender_budget_entry_identifier VARCHAR(80) NULL,
+                lender_office_expenditure_object_identifier BIGINT UNSIGNED NULL,
+                borrower_type VARCHAR(12) NOT NULL,
+                borrower_budget_entry_identifier VARCHAR(80) NULL,
+                borrower_office_expenditure_object_identifier BIGINT UNSIGNED NULL,
+                expenditure_category VARCHAR(20) NOT NULL,
+                amount DECIMAL(15,2) NOT NULL,
+                remarks VARCHAR(1000) NOT NULL DEFAULT '',
+                status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                created_by INT UNSIGNED NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                decided_by INT UNSIGNED NULL,
+                decided_at TIMESTAMP NULL DEFAULT NULL,
+                PRIMARY KEY (augmentation_identifier),
+                KEY index_budget_object_augmentations_lender (fiscal_year, lender_type, lender_budget_entry_identifier, lender_office_expenditure_object_identifier, expenditure_category),
+                KEY index_budget_object_augmentations_borrower (fiscal_year, borrower_type, borrower_budget_entry_identifier, borrower_office_expenditure_object_identifier, expenditure_category),
+                KEY index_budget_object_augmentations_status_year (fiscal_year, status),
+                CONSTRAINT foreign_key_budget_object_augmentations_lender_budget
+                    FOREIGN KEY (lender_budget_entry_identifier) REFERENCES executive_budget_entries(budget_entry_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_budget_object_augmentations_lender_office
+                    FOREIGN KEY (lender_office_expenditure_object_identifier) REFERENCES office_expenditure_objects(office_expenditure_object_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_budget_object_augmentations_borrower_budget
+                    FOREIGN KEY (borrower_budget_entry_identifier) REFERENCES executive_budget_entries(budget_entry_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_budget_object_augmentations_borrower_office
+                    FOREIGN KEY (borrower_office_expenditure_object_identifier) REFERENCES office_expenditure_objects(office_expenditure_object_identifier) ON DELETE RESTRICT,
+                CONSTRAINT foreign_key_budget_object_augmentations_creator
+                    FOREIGN KEY (created_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
+                CONSTRAINT foreign_key_budget_object_augmentations_decider
+                    FOREIGN KEY (decided_by) REFERENCES users(user_identifier) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+        $applied[] = 'budget_object_augmentations created';
     }
 
     // --- users: account lifecycle columns ------------------------------------------------
@@ -294,6 +615,10 @@ function apply_ledger_schema_migration(PDO $db): array
         if ($brokenRoles !== []) {
             $db->exec("UPDATE users SET is_active = 0 WHERE role = '' OR role IS NULL");
             $applied[] = count($brokenRoles) . ' account(s) with an unknown role were deactivated and need a role: ' . implode(', ', $brokenRoles);
+        }
+        $retiredMonitoringAccounts = $db->exec("UPDATE users SET role = 'ENCODER', is_active = 0 WHERE role = 'MONITORING'");
+        if ($retiredMonitoringAccounts > 0) {
+            $applied[] = $retiredMonitoringAccounts . ' retired Monitoring account(s) deactivated and converted to Encoder for administrator review';
         }
         $expectedEnum = "enum('" . implode("','", aip_user_roles()) . "')";
         $currentEnum = (string)$db->query("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'role'")->fetchColumn();
@@ -350,47 +675,15 @@ function apply_ledger_schema_migration(PDO $db): array
         }
     }
 
-    // --- approval_requests: the administrator's approval queue ----------------------------
-    // Adopted from an earlier prototype when present (the live target database already had it),
-    // so its two historical rows are kept rather than dropped; otherwise created here. An adopted
-    // table keeps its wider request_type ENUM: 'budget_plan' and 'performance' are unreachable
-    // because the roles that own those fields write directly, so the extra values are inert and
-    // narrowing the column would only risk the rows already stored.
-    if (!$tableExists('approval_requests')) {
-        $db->exec(
-            "CREATE TABLE approval_requests (
-                request_identifier VARCHAR(80) NOT NULL,
-                request_type ENUM('budget_entry','obligation_register') NOT NULL,
-                action ENUM('create','update','delete') NOT NULL,
-                target_identifier VARCHAR(80) DEFAULT NULL,
-                base_revision INT UNSIGNED NOT NULL DEFAULT 0,
-                payload MEDIUMTEXT NOT NULL,
-                summary VARCHAR(400) NOT NULL DEFAULT '',
-                status ENUM('PENDING','APPROVED','REJECTED','SUPERSEDED','WITHDRAWN') NOT NULL DEFAULT 'PENDING',
-                requested_by INT UNSIGNED DEFAULT NULL,
-                requested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                decided_by INT UNSIGNED DEFAULT NULL,
-                decided_at TIMESTAMP NULL DEFAULT NULL,
-                decision_remarks VARCHAR(1000) NOT NULL DEFAULT '',
-                PRIMARY KEY (request_identifier),
-                KEY index_approval_requests_status (status, request_type),
-                KEY index_approval_requests_target (request_type, target_identifier),
-                KEY index_approval_requests_requested_by (requested_by),
-                CONSTRAINT foreign_key_approval_requests_requested_by FOREIGN KEY (requested_by) REFERENCES users(user_identifier) ON DELETE SET NULL,
-                CONSTRAINT foreign_key_approval_requests_decided_by FOREIGN KEY (decided_by) REFERENCES users(user_identifier) ON DELETE SET NULL
-            ) ENGINE=InnoDB"
-        );
-        $applied[] = 'approval_requests table created';
-    }
-
-    // --- obligation_requests: standalone, AIP-linked ObR workflow --------------------------
+    // --- obligation_requests: office-budget ObR workflow, with legacy AIP links retained ----
     if (!$tableExists('obligation_requests')) {
         $db->exec(
             "CREATE TABLE obligation_requests (
                 request_identifier VARCHAR(80) NOT NULL,
                 obr_number VARCHAR(80) NOT NULL,
                 fiscal_year INT UNSIGNED NOT NULL,
-                aip_entry_identifier VARCHAR(80) NOT NULL,
+                aip_entry_identifier VARCHAR(80) NULL,
+                budget_basis ENUM('AIP_REGISTER','OFFICE_BUDGET') NOT NULL DEFAULT 'AIP_REGISTER',
                 office_code VARCHAR(20) NOT NULL,
                 request_date DATE NOT NULL,
                 payee VARCHAR(180) NOT NULL,
@@ -426,6 +719,17 @@ function apply_ledger_schema_migration(PDO $db): array
         $applied[] = 'obligation_requests table created';
     }
     if ($tableExists('obligation_requests')) {
+        if (!$columnExists('obligation_requests', 'aip_entry_identifier')) {
+            $db->exec("ALTER TABLE obligation_requests ADD COLUMN aip_entry_identifier VARCHAR(80) NULL AFTER fiscal_year");
+            $applied[] = 'obligation_requests.aip_entry_identifier added';
+        } else {
+            $aipLinkNullable = $db->prepare("SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'obligation_requests' AND COLUMN_NAME = 'aip_entry_identifier'");
+            $aipLinkNullable->execute();
+            if (strtoupper((string)$aipLinkNullable->fetchColumn()) !== 'YES') {
+                $db->exec('ALTER TABLE obligation_requests MODIFY aip_entry_identifier VARCHAR(80) NULL');
+                $applied[] = 'obligation_requests.aip_entry_identifier made nullable for office requests';
+            }
+        }
         if (!$columnExists('obligation_requests', 'account_code')) {
             $db->exec("ALTER TABLE obligation_requests ADD COLUMN account_code VARCHAR(80) NOT NULL DEFAULT '' AFTER expense_line");
             $applied[] = 'obligation_requests.account_code added';
@@ -433,6 +737,10 @@ function apply_ledger_schema_migration(PDO $db): array
         if (!$columnExists('obligation_requests', 'account_expense')) {
             $db->exec("ALTER TABLE obligation_requests ADD COLUMN account_expense VARCHAR(240) NOT NULL DEFAULT '' AFTER account_code");
             $applied[] = 'obligation_requests.account_expense added';
+        }
+        if (!$columnExists('obligation_requests', 'budget_basis')) {
+            $db->exec("ALTER TABLE obligation_requests ADD COLUMN budget_basis ENUM('AIP_REGISTER','OFFICE_BUDGET') NOT NULL DEFAULT 'AIP_REGISTER' AFTER aip_entry_identifier");
+            $applied[] = 'obligation_requests.budget_basis added';
         }
     }
 
@@ -518,6 +826,107 @@ function apply_ledger_schema_migration(PDO $db): array
                 $seed->execute([$officeCode, $number]);
             }
             $applied[] = 'aip_ref_counters seeded from existing reference codes';
+        }
+    }
+
+    // The supplied office sheet is authoritative: CPD is PopCom's AIP acronym, OCPDC is
+    // CPDO's, and OCPDO is not listed. Preserve unresolved legacy CPD/OCPDO rows for CPDC
+    // repair instead of silently assigning them to a different department.
+    $legacyCodes = ['CPD', 'OCPDC', 'OCPDO'];
+    $legacyPlaceholders = implode(',', array_fill(0, count($legacyCodes), '?'));
+    $findLegacyOffices = $db->prepare('SELECT office_code FROM offices WHERE office_code IN (' . $legacyPlaceholders . ')');
+    $findLegacyOffices->execute($legacyCodes);
+    $legacyOfficesFound = array_map('strval', $findLegacyOffices->fetchAll(PDO::FETCH_COLUMN));
+    if ($legacyOfficesFound !== []) {
+        $ownsTransaction = !$db->inTransaction();
+        if ($ownsTransaction) {
+            $db->beginTransaction();
+        }
+        try {
+            $migratedOfficeRows = 0;
+            if ($tableExists('ledger_entries') && $columnExists('ledger_entries', 'office_code')) {
+                $legacyEntries = $db->prepare('SELECT ledger_entry_identifier, ledger_entry_data FROM ledger_entries WHERE office_code = ? FOR UPDATE');
+                $mapEntry = $db->prepare('UPDATE ledger_entries SET office_code = ?, ledger_entry_data = ?, revision = revision + 1 WHERE ledger_entry_identifier = ? AND office_code = ?');
+                $unassignEntry = $db->prepare('UPDATE ledger_entries SET office_code = NULL, revision = revision + 1 WHERE ledger_entry_identifier = ? AND office_code = ?');
+                $migratedEntryCount = 0;
+                foreach (['OCPDC' => 'CPDO'] as $oldCode => $newCode) {
+                    $legacyEntries->execute([$oldCode]);
+                    foreach ($legacyEntries->fetchAll(PDO::FETCH_ASSOC) as $entryRow) {
+                        $entry = json_decode((string)$entryRow['ledger_entry_data'], true);
+                        if (!is_array($entry)) {
+                            $unassignEntry->execute([$entryRow['ledger_entry_identifier'], $oldCode]);
+                            $migratedEntryCount += $unassignEntry->rowCount();
+                            continue;
+                        }
+                        $entry['officeDepartment'] = aip_office_name($newCode);
+                        $mapEntry->execute([
+                            $newCode,
+                            json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                            $entryRow['ledger_entry_identifier'],
+                            $oldCode,
+                        ]);
+                        $migratedEntryCount += $mapEntry->rowCount();
+                    }
+                }
+                foreach (['CPD', 'OCPDO'] as $oldCode) {
+                    $legacyEntries->execute([$oldCode]);
+                    foreach ($legacyEntries->fetchAll(PDO::FETCH_ASSOC) as $entryRow) {
+                        $entry = json_decode((string)$entryRow['ledger_entry_data'], true);
+                        if (!is_array($entry)) {
+                            $unassignEntry->execute([$entryRow['ledger_entry_identifier'], $oldCode]);
+                            $migratedEntryCount += $unassignEntry->rowCount();
+                            continue;
+                        }
+                        $entry['officeDepartment'] = 'Unassigned legacy office (' . $oldCode . ')';
+                        $mapEntry->execute([
+                            null,
+                            json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                            $entryRow['ledger_entry_identifier'],
+                            $oldCode,
+                        ]);
+                        $migratedEntryCount += $mapEntry->rowCount();
+                    }
+                }
+                $migratedOfficeRows += $migratedEntryCount;
+            }
+            if ($tableExists('users') && $columnExists('users', 'office_code')) {
+                $mapUsers = $db->prepare('UPDATE users SET office_code = ? WHERE office_code = ?');
+                $unassignUsers = $db->prepare('UPDATE users SET office_code = NULL WHERE office_code IN (?, ?)');
+                $mapUsers->execute(['CPDO', 'OCPDC']);
+                $migratedOfficeRows += $mapUsers->rowCount();
+                $unassignUsers->execute(['CPD', 'OCPDO']);
+                $migratedOfficeRows += $unassignUsers->rowCount();
+            }
+            if ($tableExists('obligation_requests') && $columnExists('obligation_requests', 'office_code')) {
+                $mapRequests = $db->prepare('UPDATE obligation_requests SET office_code = ? WHERE office_code = ?');
+                $mapRequests->execute(['CPDO', 'OCPDC']);
+                $migratedOfficeRows += $mapRequests->rowCount();
+            }
+
+            $deleteOffice = $db->prepare('DELETE FROM offices WHERE office_code = ?');
+            foreach (['OCPDC', 'CPD', 'OCPDO'] as $oldCode) {
+                $requestCount = 0;
+                if ($tableExists('obligation_requests')) {
+                    $countRequests = $db->prepare('SELECT COUNT(*) FROM obligation_requests WHERE office_code = ?');
+                    $countRequests->execute([$oldCode]);
+                    $requestCount = (int)$countRequests->fetchColumn();
+                }
+                if ($requestCount === 0) {
+                    $deleteOffice->execute([$oldCode]);
+                    $migratedOfficeRows += $deleteOffice->rowCount();
+                }
+            }
+            if ($ownsTransaction) {
+                $db->commit();
+            }
+            if ($migratedOfficeRows > 0) {
+                $applied[] = 'legacy office codes normalized to the supplied office list';
+            }
+        } catch (Throwable $exception) {
+            if ($ownsTransaction && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $exception;
         }
     }
 

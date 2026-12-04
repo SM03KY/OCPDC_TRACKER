@@ -51,6 +51,7 @@ function aip_funding_sources(): array
         '20% Development Fund',
         'LDRRMF (5% Calamity)',
         'GAD Fund',
+        'Budget Augmentation',
         'SEF (Special Education Fund)',
         'Other Special Purpose Appropriation',
         'National Subsidy / Grant',
@@ -110,7 +111,7 @@ function aip_fiscal_year_label(int $year): string
 }
 
 /**
- * The five roles, in the order the account UI lists them.
+ * The four roles, in the order the account UI lists them.
  *
  * The order of the ENUM below must match schema.php and aip_ledger.sql exactly: the earlier
  * build let the two drift, and picking a role the database did not know about silently stored
@@ -118,7 +119,7 @@ function aip_fiscal_year_label(int $year): string
  */
 function aip_user_roles(): array
 {
-    return ['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING', 'IT_ADMIN'];
+    return ['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN', 'IT_ADMIN'];
 }
 
 /** Human labels for the account UI and audit details. */
@@ -128,7 +129,6 @@ function aip_role_labels(): array
         'ENCODER' => 'Encoder',
         'CPDC_ADMIN' => 'CPDC Administrator',
         'BUDGET_ADMIN' => 'Budget Administrator',
-        'MONITORING' => 'Monitoring & Evaluation',
         'IT_ADMIN' => 'IT / System Administrator',
     ];
 }
@@ -174,10 +174,19 @@ function valid_budget_performance(mixed $performance): bool
 function valid_physical_performance(mixed $performance): bool
 {
     $quarters = ['Q1', 'Q2', 'Q3', 'Q4'];
-    if (!is_array($performance) || array_diff([...$quarters, 'varianceAsOf', 'remarks'], array_keys($performance)) || array_diff(array_keys($performance), [...$quarters, 'varianceAsOf', 'remarks'])) {
+    $allowedFields = [...$quarters, 'varianceAsOf', 'remarks', 'indicators'];
+    $validOutputValue = static function (mixed $value): bool {
+        return is_string($value)
+            ? strlen($value) <= 100
+            : is_numeric($value) && is_finite((float)$value) && (float)$value >= 0;
+    };
+    if (!is_array($performance) || array_diff([...$quarters, 'remarks'], array_keys($performance)) || array_diff(array_keys($performance), $allowedFields)) {
         return false;
     }
-    if (!is_string($performance['varianceAsOf']) || ($performance['varianceAsOf'] !== '' && !valid_iso_date($performance['varianceAsOf'])) || !is_string($performance['remarks']) || strlen($performance['remarks']) > 1000) {
+    if ((array_key_exists('varianceAsOf', $performance)
+            && (!is_string($performance['varianceAsOf'])
+                || ($performance['varianceAsOf'] !== '' && !valid_iso_date($performance['varianceAsOf']))))
+        || !is_string($performance['remarks']) || strlen($performance['remarks']) > 1000) {
         return false;
     }
     foreach ($quarters as $quarterKey) {
@@ -186,8 +195,36 @@ function valid_physical_performance(mixed $performance): bool
             return false;
         }
         foreach (['target', 'actual'] as $field) {
-            if (!is_numeric($quarter[$field]) || !is_finite((float)$quarter[$field]) || (float)$quarter[$field] < 0) {
+            if (!$validOutputValue($quarter[$field])) {
                 return false;
+            }
+        }
+    }
+    if (array_key_exists('indicators', $performance)) {
+        if (!is_array($performance['indicators']) || count($performance['indicators']) > 30) {
+            return false;
+        }
+        foreach ($performance['indicators'] as $indicator) {
+            if (!is_array($indicator)
+                || array_diff(['label', ...$quarters], array_keys($indicator))
+                || array_diff(array_keys($indicator), ['label', ...$quarters])
+                || !is_string($indicator['label'])
+                || trim($indicator['label']) === ''
+                || strlen($indicator['label']) > 500) {
+                return false;
+            }
+            foreach ($quarters as $quarterKey) {
+                $quarter = $indicator[$quarterKey];
+                if (!is_array($quarter)
+                    || array_diff(['target', 'actual'], array_keys($quarter))
+                    || array_diff(array_keys($quarter), ['target', 'actual'])) {
+                    return false;
+                }
+                foreach (['target', 'actual'] as $field) {
+                    if (!$validOutputValue($quarter[$field])) {
+                        return false;
+                    }
+                }
             }
         }
     }
@@ -235,7 +272,7 @@ function valid_cpdo_register(mixed $register, array $entry): bool
     }
     $appropriations = array_fill_keys($categories, 0);
     foreach ($register['indexes'] as $index) {
-        if (!is_array($index) || array_diff(['accountCode', 'expense', 'category', 'appropriation', 'adjustments', 'obligations'], array_keys($index)) || array_diff(array_keys($index), ['accountCode', 'expense', 'category', 'appropriation', 'adjustments', 'obligations', 'source', 'quarterlyPlan'])) {
+        if (!is_array($index) || array_diff(['accountCode', 'expense', 'category', 'appropriation', 'adjustments', 'obligations'], array_keys($index)) || array_diff(array_keys($index), ['accountCode', 'expense', 'category', 'appropriation', 'adjustments', 'obligations', 'source', 'quarterlyPlan', 'cpdoExcelReference'])) {
             return false;
         }
         if (!is_string($index['accountCode']) || trim($index['accountCode']) === '' || strlen($index['accountCode']) > 80 ||
@@ -247,6 +284,9 @@ function valid_cpdo_register(mixed $register, array $entry): bool
             return false;
         }
         if (isset($index['source']) && (!is_string($index['source']) || strlen($index['source']) > 160)) {
+            return false;
+        }
+        if (isset($index['cpdoExcelReference']) && (!is_string($index['cpdoExcelReference']) || strlen($index['cpdoExcelReference']) > 160)) {
             return false;
         }
         $category = $index['category'];
@@ -303,6 +343,81 @@ function valid_cpdo_register(mixed $register, array $entry): bool
         }
         $appropriations[$category] += $baseCents;
         if ($appropriations[$category] > (int)round((float)($entry[$category] ?? 0) * 100)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** The optional flags support standalone office-object indexes without changing AIP index rules. */
+function valid_expenditure_indexes(
+    mixed $indexes,
+    ?array $budgetAmounts = null,
+    bool $allowUndatedTransactions = false,
+    bool $allowObligationOverrun = false
+): bool
+{
+    $categories = ['psAmount', 'mooeAmount', 'feAmount', 'coAmount', 'specialPurposeAmount'];
+    if (!is_array($indexes) || count($indexes) > 100) {
+        return false;
+    }
+    $appropriations = array_fill_keys($categories, 0);
+    foreach ($indexes as $index) {
+        if (!is_array($index)
+            || array_diff(['source', 'accountCode', 'expense', 'category', 'appropriation', 'transactions'], array_keys($index))
+            || array_diff(array_keys($index), ['source', 'accountCode', 'expense', 'category', 'appropriation', 'transactions', 'cpdoExcelReference'])
+            || !is_string($index['source']) || trim($index['source']) === '' || strlen($index['source']) > 160
+            || !is_string($index['accountCode']) || strlen($index['accountCode']) > 80
+            || !is_string($index['expense']) || trim($index['expense']) === '' || strlen($index['expense']) > 240
+            || !in_array($index['category'], $categories, true)
+            || !is_numeric($index['appropriation']) || !is_finite((float)$index['appropriation']) || (float)$index['appropriation'] < 0 || (float)$index['appropriation'] > 9999999999999.99
+            || !is_array($index['transactions']) || count($index['transactions']) > 2000) {
+            return false;
+        }
+        if (isset($index['cpdoExcelReference'])
+            && (!is_string($index['cpdoExcelReference']) || strlen($index['cpdoExcelReference']) > 160)) {
+            return false;
+        }
+        $obligatedCents = 0;
+        foreach ($index['transactions'] as $transaction) {
+            if (!is_array($transaction)
+                || array_diff(['date', 'obreNumber', 'description', 'amount'], array_keys($transaction))
+                || array_diff(array_keys($transaction), ['date', 'obreNumber', 'description', 'amount'])
+                || (!valid_iso_date($transaction['date'])
+                    && !($allowUndatedTransactions
+                        && is_string($transaction['date'])
+                        && trim($transaction['date']) === ''))
+                || !is_string($transaction['obreNumber']) || strlen($transaction['obreNumber']) > 80
+                || !is_string($transaction['description']) || trim($transaction['description']) === '' || strlen($transaction['description']) > 1000
+                || !is_numeric($transaction['amount']) || !is_finite((float)$transaction['amount']) || (float)$transaction['amount'] <= 0 || (float)$transaction['amount'] > 9999999999999.99) {
+                return false;
+            }
+            $obligatedCents += (int)round((float)$transaction['amount'] * 100);
+        }
+        if (!$allowObligationOverrun && $obligatedCents > (int)round((float)$index['appropriation'] * 100)) {
+            return false;
+        }
+        $appropriations[$index['category']] += (int)round((float)$index['appropriation'] * 100);
+    }
+    if ($budgetAmounts !== null) {
+        foreach ($categories as $category) {
+            if ($appropriations[$category] > (int)round((float)($budgetAmounts[$category] ?? 0) * 100)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function expenditure_indexes_only_appended(mixed $before, mixed $after): bool
+{
+    if (!is_array($before) || !is_array($after) || count($before) > count($after)) {
+        return false;
+    }
+    $before = array_values($before);
+    $after = array_values($after);
+    foreach ($before as $position => $index) {
+        if (!array_key_exists($position, $after) || $index != $after[$position]) {
             return false;
         }
     }

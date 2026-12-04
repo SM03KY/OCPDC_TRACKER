@@ -91,7 +91,7 @@ foreach (array_keys($seeded) as $code) {
 }
 
 // --- workbook abbreviations -------------------------------------------------------------------
-$section('Workbook abbreviations (' . count(aip_office_aliases()) . ')');
+$section('AIP reference-code acronyms (' . count(aip_office_aliases()) . ')');
 foreach (aip_office_aliases() as $alias => $code) {
     $resolved = office_code_for_department($alias);
     printf("  %-10s -> %-8s %s\n", $alias, $code, $resolved === $code ? 'ok' : 'resolves to ' . ($resolved ?? 'nothing'));
@@ -153,6 +153,10 @@ foreach ($obrRows as $row) {
     $entryOffice = (string)($row['entry_office'] ?? '');
     if ($entryOffice !== '' && $requestOffice !== $entryOffice) {
         $problem('the request ' . $row['obr_number'] . ' is filed under ' . $requestOffice . ' but its AIP entry belongs to ' . $entryOffice);
+    }
+    if (aip_is_legacy_office_code($requestOffice)) {
+        echo '  note: the request ' . $row['obr_number'] . ' retains retired office code ' . $requestOffice . ' and is excluded from office selectors' . PHP_EOL;
+        continue;
     }
     if ($requestOffice !== '' && !aip_office_exists($requestOffice)) {
         $problem('the request ' . $row['obr_number'] . ' is filed under ' . $requestOffice . ', which is not a canonical office');

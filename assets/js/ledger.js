@@ -8,7 +8,14 @@ const officeNameCollator = new Intl.Collator(undefined, { numeric: true, sensiti
 
 /** Sort office names naturally, without case affecting their order. */
 export function compareOfficeNames(left, right) {
-    return officeNameCollator.compare(String(left || "").trim(), String(right || "").trim());
+    const leftName = String(left || "").trim();
+    const rightName = String(right || "").trim();
+    const leftNormalized = leftName.toLocaleLowerCase();
+    const rightNormalized = rightName.toLocaleLowerCase();
+
+    if (leftNormalized === "pnp - laoag" && rightNormalized === "pnp") return -1;
+    if (leftNormalized === "pnp" && rightNormalized === "pnp - laoag") return 1;
+    return officeNameCollator.compare(leftName, rightName);
 }
 
 /** Group AIP entries by office, then order each office's references naturally. */
@@ -24,7 +31,16 @@ export function entryTotal(entry) {
 }
 
 export function displayFundingSource(value) {
-    return String(value || "").replace(/^(?:AIP:\s*)+/i, "").trim();
+    const source = String(value || "").replace(/^(?:AIP:\s*)+/i, "").trim();
+    const normalized = source.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if ([
+        "5ldrrmftrustfundldrrmf",
+        "5ldrrmftrustfundldrrmflothersources",
+        "ldrrmfund"
+    ].includes(normalized)) {
+        return "LDRRMF (5% Calamity)";
+    }
+    return source;
 }
 
 /**

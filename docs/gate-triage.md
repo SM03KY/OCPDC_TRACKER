@@ -143,23 +143,19 @@ it. This is what caught `ledger_store.php:883`.
 
 ## Phase B (office identity) — gate note
 
-`offices.php` now declares **32** offices: CPD, OCPDC and OCPDO are separate departments in the
-owner's structure, and the `cpd`/`ocpdc` aliases that folded them into CPDO are gone. Two
-assertions that recorded the old count were updated, each with the reason in a comment beside it:
-`tests/run.php` (the canonical-list count, 29 → 32) and `tests/smoke.sh:773` ("me ships the
-canonical office list", 29 → 32). Neither assertion was loosened; both still require an exact
-match, and the 32 is the number the code is deliberately declaring.
+`offices.php` now matches the supplied directory's **29 canonical sheet acronyms**. `CPD` is the
+AIP reference acronym for PopCom, `OCPDC` is an AIP reference acronym for CPDO, and `OCPDO` is not
+a canonical office or listed acronym. The existing database migration maps OCPDC records to CPDO,
+clears ambiguous CPD/OCPDO assignments for CPDC_ADMIN repair, and hides any retired office row
+still referenced by an obligation request. The count assertions in `tests/run.php` and
+`tests/smoke.sh` require exactly 29 canonical offices.
 
-That count is the only smoke result Phase B changes, which is why its first run after the office
-change reported 63 failures rather than 62: the extra failure was the stale count, not a
-regression. After the update the suite is back to the same 62 failures triaged above.
-
-| Gate | After Phase B |
+| Gate | Office-list-change verification |
 |---|---|
-| `php tests/run.php` | **115/115**, 1413 assertions |
-| `node --test "tests/js/*.test.mjs"` | **75/75** |
-| `tests/browser.mjs` | **181/181** (exit 0) |
-| `tests/smoke.sh` | 237/299 pass, **62 fail**, 0 skipped (same causes) |
+| `php tests/run.php` | **117/117**, 1370 assertions (verified) |
+| `node --test "tests/js/*.test.mjs"` | **79/79** (verified) |
+| `tests/browser.mjs` | **181/181** (previous run; not rerun for the directory change) |
+| `tests/smoke.sh` | 237/299 pass, **62 fail**, 0 skipped (previous run; not rerun for the directory change) |
 
 The client's three office filters (ledger table, project monitoring, CPDO dashboard) now compare
 `entry.officeCode` rather than the typed department name, so two spellings of one office filter

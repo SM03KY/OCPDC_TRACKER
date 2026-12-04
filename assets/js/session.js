@@ -57,5 +57,13 @@ export function orderedFiscalYears(session) {
 export function fiscalYearLocked(session, year) {
     const years = Array.isArray(session && session.fiscalYears) ? session.fiscalYears : [];
     const item = years.find(entry => Number(entry.year) === Number(year));
-    return !!item && String(item.status || "").toUpperCase() === "CLOSED";
+    const activeYear = Number(
+        session && session.activeFiscalYear
+        || years.find(entry => entry.isActive === true)?.year
+        || 0
+    );
+    return !!item && (
+        String(item.status || "").toUpperCase() === "CLOSED"
+        || (activeYear > 0 && Number(year) < activeYear)
+    );
 }

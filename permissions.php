@@ -28,7 +28,7 @@ require_once __DIR__ . '/offices.php';
 /** Capabilities that are additionally scoped to the account's assigned office. */
 function aip_office_scoped_capabilities(): array
 {
-    return ['aip.create', 'aip.edit', 'aip.submit'];
+    return ['aip.create', 'aip.edit', 'aip.submit', 'aip.physical.performance'];
 }
 
 
@@ -37,53 +37,50 @@ function aip_capability_matrix(): array
     // IT_ADMIN administers accounts and reads the audit trail, and nothing else. It is absent from
     // every ledger, budget, review, obligation, import and fiscal-year row below on purpose: the
     // role's authority is the user table and the audit log, not the program.
-    $program = ['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING'];
+    $program = ['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN'];
     $citywide = ['CPDC_ADMIN', 'BUDGET_ADMIN'];
     $encoders = ['ENCODER'];
     return [
         'view.ledger' => $program,
-        'view.audit' => ['MONITORING', 'IT_ADMIN'],
-        'view.budget' => ['CPDC_ADMIN', 'BUDGET_ADMIN'],
-        'view.ppa.budget' => ['CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING'],
-        'view.obligations' => array_values(array_merge($encoders, $citywide, ['MONITORING'])),
-        'view.analytics' => array_values(array_merge($citywide, $encoders, ['MONITORING'])),
-        'view.analytics.all' => array_values(array_merge($citywide, ['MONITORING'])),
+        'view.audit' => ['IT_ADMIN'],
+        'view.budget' => array_values(array_merge($encoders, $citywide)),
+        'view.budget.objects' => array_values(array_merge($encoders, $citywide)),
+        'view.ppa.budget' => ['CPDC_ADMIN', 'BUDGET_ADMIN', 'ENCODER'],
+        'view.obligations' => array_values(array_merge($encoders, $citywide, ['CPDC_ADMIN'])),
+        'view.analytics' => array_values(array_merge($citywide, $encoders, ['CPDC_ADMIN'])),
+        'view.analytics.all' => array_values(array_merge($citywide, ['CPDC_ADMIN'])),
         'view.users' => ['IT_ADMIN'],
-        'view.approvals' => array_values(array_merge($citywide, $encoders)),
-
         'aip.create' => array_values(array_merge($encoders, ['CPDC_ADMIN'])),
         'aip.edit' => array_values(array_merge($encoders, ['CPDC_ADMIN'])),
+        'aip.climate' => ['CPDC_ADMIN'],
         'aip.submit' => array_values(array_merge($encoders, ['CPDC_ADMIN'])),
         'aip.review' => ['CPDC_ADMIN'],
         // Bulk clearing is a planning act, so it follows the planning office rather than IT.
         'aip.delete' => ['CPDC_ADMIN'],
         'aip.delete.entry' => ['CPDC_ADMIN'],
         'aip.remarks' => ['CPDC_ADMIN'],
-        'aip.plan' => $citywide,
-        'aip.performance' => ['MONITORING'],
-        // Choosing how an import treats a duplicate reference code is the planning office's
-        // decision; every importing role still sees duplicates and the skipped rows.
-        'aip.duplicate.override' => ['CPDC_ADMIN'],
+        'aip.plan' => ['BUDGET_ADMIN'],
+        'aip.performance' => ['CPDC_ADMIN'],
+        'aip.physical.performance' => ['ENCODER', 'CPDC_ADMIN'],
         'review.comment' => ['CPDC_ADMIN'],
 
-        'view.reports' => array_values(array_merge($citywide, ['MONITORING'])),
+        'view.reports' => $citywide,
         // Selecting a fiscal year is a read concern every account that reads the program shares;
         // opening, closing and carrying one is the planning office's alone.
         'fiscal.select' => $program,
         'fiscal.manage' => ['CPDC_ADMIN'],
 
         'budget.write' => $citywide,
-        'budget.delete.bulk' => ['BUDGET_ADMIN'],
-        'obligation.write' => array_values(array_merge($encoders, $citywide)),
-        'obligation.request.create' => array_values(array_merge($encoders, $citywide)),
-        'obligation.request.decide' => $citywide,
-        'obligation.request.delete' => $encoders,
-        'approval.submit' => $encoders,
-        'approval.decide' => $citywide,
-
+        'budget.adopt' => $citywide,
+        'budget.augmentation.decide' => ['BUDGET_ADMIN'],
+        'budget.delete.bulk' => ['BUDGET_ADMIN', 'CPDC_ADMIN'],
+        'obligation.write' => $citywide,
+        'obligation.request.create' => array_values(array_merge($citywide, $encoders)),
+        'obligation.request.decide' => [],
+        'obligation.request.delete' => [],
         'import.aip' => ['CPDC_ADMIN'],
         'import.budget' => ['BUDGET_ADMIN', 'CPDC_ADMIN'],
-        'import.monitoring' => ['CPDC_ADMIN', 'MONITORING'],
+        'import.monitoring' => ['CPDC_ADMIN'],
 
         'manage.users' => ['IT_ADMIN'],
     ];

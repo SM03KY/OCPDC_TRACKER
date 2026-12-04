@@ -3,11 +3,10 @@
 declare(strict_types=1);
 
 /**
- * The canonical 32-office list.
+ * The canonical 29-office list.
  *
- * Codes and titles are taken verbatim from the official FY 2026
- * `PPA-MonitoringForm_FY2026` workbook, which ships one sheet per office, matching the
- * `Prototype OLD BUILD/src/lib/offices.ts` template the earlier build used.
+ * Sheet acronyms and office titles follow the supplied office/acronym workbook; AIP reference
+ * acronyms are kept separately as explicit resolver aliases below.
  *
  * A ledger row's implementing office is free text (the AIP form and the bulk import both send
  * a name), so this module is what turns that text into a stable `office_code`. The code -- not
@@ -19,20 +18,13 @@ declare(strict_types=1);
 /** @return list<array{code:string,name:string,sector:string}> */
 function aip_offices(): array
 {
-    return [
+    $offices = [
         ['code' => 'CMO', 'name' => 'Office of the City Mayor', 'sector' => 'General Public'],
         ['code' => 'OCVM.SP', 'name' => 'Office of the City Vice-Mayor & Sangguniang Panlungsod', 'sector' => 'General Public'],
         ['code' => 'OSS', 'name' => 'Office of the Secretary to the Sanggunian', 'sector' => 'General Public'],
         ['code' => 'CAdmin', 'name' => 'Office of the City Administrator', 'sector' => 'General Public'],
         ['code' => 'OCHRMO', 'name' => 'Office of the City Human Resources Management Officer', 'sector' => 'General Public'],
         ['code' => 'CPDO', 'name' => 'Office of the City Planning and Development Coordinator', 'sector' => 'General Public'],
-        // CPD, OCPDC and OCPDO are three separate departments in the owner's structure, not
-        // spellings of CPDO. Their titles below are provisional: the code is appended so that
-        // each name is unique and a typed code still resolves to its own office. Replace the
-        // title (not the code) once the official names are confirmed.
-        ['code' => 'CPD', 'name' => 'City Planning and Development (CPD)', 'sector' => 'General Public'],
-        ['code' => 'OCPDC', 'name' => 'Office of the City Planning and Development Coordinator (OCPDC)', 'sector' => 'General Public'],
-        ['code' => 'OCPDO', 'name' => 'Office of the City Planning and Development Officer (OCPDO)', 'sector' => 'General Public'],
         ['code' => 'OCBO', 'name' => 'Office of the City Budget Officer', 'sector' => 'General Public'],
         ['code' => 'OCT', 'name' => 'Office of the City Treasurer', 'sector' => 'General Public'],
         ['code' => 'OAcct', 'name' => 'Office of the City Accountant', 'sector' => 'General Public'],
@@ -51,12 +43,49 @@ function aip_offices(): array
         ['code' => 'OCAg', 'name' => 'Office of the City Agriculturist', 'sector' => 'Economic'],
         ['code' => 'OCTO', 'name' => 'Office of the City Tourism Officer', 'sector' => 'Economic'],
         ['code' => 'OCVET', 'name' => 'Office of the City Veterinarian', 'sector' => 'Economic'],
-        ['code' => 'OCENRO', 'name' => 'Office of the City Environment and Natural Resources Officer', 'sector' => 'Economic'],
+        ['code' => 'OCENRO', 'name' => 'Office of the City Environmental and Natural Resources Officer', 'sector' => 'Economic'],
         ['code' => 'OCE', 'name' => 'Office of the City Engineer', 'sector' => 'Economic'],
         ['code' => 'LCGH', 'name' => 'Laoag City General Hospital', 'sector' => 'Social Services'],
         ['code' => 'LCPMCC', 'name' => 'Laoag City Public Market and Commercial Complex', 'sector' => 'Economic'],
         ['code' => 'LCSH', 'name' => 'Laoag City Slaughterhouse', 'sector' => 'Economic'],
     ];
+    $knownCodes = array_column($offices, 'code');
+    foreach (($GLOBALS['aip_runtime_offices'] ?? []) as $office) {
+        if (!is_array($office)
+            || trim((string)($office['code'] ?? '')) === ''
+            || trim((string)($office['name'] ?? '')) === ''
+            || in_array((string)$office['code'], $knownCodes, true)
+            || aip_is_legacy_office_code((string)$office['code'])) {
+            continue;
+        }
+        $offices[] = [
+            'code' => (string)$office['code'],
+            'name' => (string)$office['name'],
+            'sector' => (string)($office['sector'] ?? ''),
+        ];
+        $knownCodes[] = (string)$office['code'];
+    }
+    return $offices;
+}
+
+/** Add database-backed offices to this request's directory without replacing canonical entries. */
+function aip_set_runtime_offices(array $offices): void
+{
+    $GLOBALS['aip_runtime_offices'] = array_values(array_filter($offices, static fn($office): bool => is_array($office)));
+}
+
+/** Office codes retired by the authoritative office sheet; retained DB rows are legacy only. */
+function aip_is_legacy_office_code(string $code): bool
+{
+    return in_array(strtoupper($code), ['CPD', 'OCPDC', 'OCPDO'], true);
+}
+
+/** Add one office created during an import to the directory used for the rest of this request. */
+function aip_add_runtime_office(array $office): void
+{
+    $offices = $GLOBALS['aip_runtime_offices'] ?? [];
+    $offices[] = $office;
+    aip_set_runtime_offices($offices);
 }
 
 /** @return list<string> */
@@ -81,34 +110,21 @@ function aip_normalize_office(string $value): string
     return (string)preg_replace('/[^a-z0-9]/', '', strtolower($value));
 }
 
-/** Workbook abbreviations used by the FY 2026 AIP template, mapped to canonical offices. */
+/** AIP reference-code acronyms from the supplied office list, mapped to sheet office codes. */
 function aip_office_aliases(): array
 {
     return [
         'ocm' => 'CMO',
-        'ocmcsu' => 'CMO',
-        'ocmcdo' => 'CMO',
-        'ocmdps' => 'CMO',
-        'ocmabeu' => 'CMO',
+        'ocvmspo' => 'OCVM.SP',
         'ocvmosp' => 'OCVM.SP',
-        // `cpd` and `ocpdc` used to resolve to CPDO. That silently coded two distinct
-        // departments as a third one -- and because office_code scopes an encoder's authority
-        // and is embedded in every new reference code, the mistake was invisible in the register
-        // and wrong in the permissions. A typed code now matches its own office first, and no
-        // alias may merge two offices the owner treats as separate.
-        'obo' => 'OCBO',
-        'oacct' => 'OAcct',
-        'ocacct' => 'OAcct',
-        'ocv' => 'OCVET',
-        'oicto' => 'OCICTO',
-        'ocpdao' => 'PDAO',
-        'cenro' => 'OCENRO',
-        'ceo' => 'OCE',
-        'gso' => 'OCGSO',
-        'cgso' => 'OCGSO',
-        'ogso' => 'OCGSO',
-        'cto' => 'OCTO',
         'oca' => 'CAdmin',
+        'ocacct' => 'OAcct',
+        'ccr' => 'OCCR',
+        'occr' => 'OCCR',
+        'ocpdc' => 'CPDO',
+        'cpd' => 'PopCom',
+        'cpdao' => 'PDAO',
+        'ocv' => 'OCVET',
     ];
 }
 
@@ -200,6 +216,42 @@ function aip_find_office(string $department): ?array
         }
     }
     return count($matches) === 1 ? $matches[0] : null;
+}
+
+/** Similar office titles that are not uniquely resolved by aip_find_office(). */
+function aip_similar_offices(string $department): array
+{
+    $stopWords = ['and', 'city', 'department', 'division', 'for', 'of', 'office', 'the'];
+    $tokens = preg_split('/[^a-z0-9]+/i', strtolower(trim($department))) ?: [];
+    $tokens = array_values(array_unique(array_filter(
+        $tokens,
+        static fn(string $token): bool => strlen($token) >= 4 && !in_array($token, $stopWords, true)
+    )));
+    if ($tokens === []) {
+        return trim($department) === '' ? [] : aip_offices();
+    }
+    $matches = [];
+    foreach (aip_offices() as $office) {
+        $officeTokens = preg_split('/[^a-z0-9]+/i', strtolower($office['name'])) ?: [];
+        $officeTokens = array_values(array_unique($officeTokens));
+        if (array_diff($tokens, $officeTokens) === []) {
+            $matches[] = $office;
+        }
+    }
+    return $matches;
+}
+
+/** Allocate a deterministic import-only code for an office not present in the directory. */
+function aip_import_office_code(string $name): ?string
+{
+    $base = 'IMP' . strtoupper(substr(hash('sha256', aip_normalize_office($name)), 0, 15));
+    for ($suffix = 0; $suffix < 100; $suffix++) {
+        $code = $base . str_pad((string)$suffix, 2, '0', STR_PAD_LEFT);
+        if (!aip_office_exists($code)) {
+            return $code;
+        }
+    }
+    return null;
 }
 
 /** The office code for a department title, or null when it cannot be resolved unambiguously. */

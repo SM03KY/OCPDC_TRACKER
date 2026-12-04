@@ -8,8 +8,8 @@
 export const REPORT_TYPES = [
     { type: "aip_register", label: "Annual Investment Program", icon: "fa-table-list", description: "Posted Programs, Projects and Activities with amounts and schedule." },
     { type: "project_monitoring", label: "Project Monitoring", icon: "fa-chart-line", description: "Released, obligated and physical progress per posted project." },
-    { type: "exec_budget_recap", label: "Executive Budget Recap", icon: "fa-sack-dollar", description: "Executive Budget entries by office and funding source." },
-    { type: "cpdo_obligation_register", label: "Obligation Request", icon: "fa-book-open", description: "Adjusted appropriation and obligations per posted project." },
+    { type: "exec_budget_recap", label: "Executive Budget Recap", icon: "fa-sack-dollar", description: "Executive Budget entries and office Objects of Expenditure by office and funding source." },
+    { type: "cpdo_obligation_register", label: "Obligation Request", icon: "fa-book-open", description: "Adjusted appropriation and obligations from posted projects and office Objects of Expenditure." },
     { type: "analytics_exceptions", label: "Analytics & Exceptions", icon: "fa-triangle-exclamation", description: "Flagged posted projects and their exception types." },
     { type: "fiscal_comparison", label: "Fiscal Year Comparison", icon: "fa-code-compare", description: "Posted totals per implementing office or per funding source, one fiscal year against another: appropriations, releases, obligations, utilization and their movement." }
 ];

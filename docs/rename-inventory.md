@@ -48,13 +48,13 @@ JSON key, table/column, report `type`) → leave alone.
 The report `type` key `aip_register` is an identifier: **leave it**, or every stored link, CSV name and
 save-to-PDF breaks.
 
-### 1.4 "Open AIP" / "by status"
+### 1.4 "Open AIP" / budget utilization
 
 | Site | Text | Class | Action |
 |---|---|---|---|
 | — | "Open AIP Ledger" **does not exist** in this build | — | the button named by the plan was already replaced by the nav item; nothing to rename |
-| `app.html:703` | heading "Projects by status" | L | replaced by the utilization chart in Phase 6; leave until then |
-| `app.html:704` | `id="statusChart"` | I | Phase 6 removes the chart and its plumbing |
+| `app.html` | heading "Budget utilization by expenditure type" | L | replaces "Projects by status" |
+| `app.html` | `id="utilizationChart"` | I | compares posted annual budgets with obligations recorded in each AIP register |
 
 ### 1.5 Product title
 
@@ -91,19 +91,16 @@ Both inside the single `#cpdoDashboardView` section (`app.html:480–616`), reac
 So "the obligation screen" is one view with three panels; Phase 4 changes the middle one, not the
 navigation.
 
-### 2.3 Executive Budget columns and the status chart
+### 2.3 Executive Budget columns and the utilization chart
 
-**Executive Budget table** (`app.html:290–330`), grouped exactly like the workbook:
-`Proposed Budget FY 2026` (colspan 11) / `CY 2025 Actual` (colspan 12) / `Changes — FY 2026 vs 2025`
-(colspan 10). Per row: description, office, funding source, **PS / MOOE / FE / CO**, total, remarks,
-actions. The stored columns are `personal_services`, `maintenance_operating`, `financial_expenses`,
-`capital_outlay` — the four columns Phase 4 unpivots into `(AIP, object_of_expenditure, annual_budget)`.
+The Executive Budget recap (`app.html`, `#executiveBudgetRows`) now lists **AIP Ref Code**, **Object
+of Expenditure**, and **Annual Budget**, grouped by office with subtotals. Annual Budget is computed
+from the stored PS, MOOE, FE, and CO amounts; office-level entries have no AIP reference code.
 
-**"Projects by status"** is `#statusChart` in the **ledger** view's "Budget and project overview"
-panel (`app.html:691–705`), beside the `#allocationChart` doughnut. It is **not** on a role
-dashboard, and it is shown to every account holding `view.ledger` — not to a role. Chart.js 4.4.7 is
-already loaded from `cdn.jsdelivr.net` (`app.html:21`) and allowed by the CSP, so Phase 6 removes
-this one chart; it does not introduce a charting dependency.
+The **budget utilization** bar chart is in the **ledger** view's "Budget and project overview"
+panel, beside the `#allocationChart` doughnut. It compares each posted expenditure category's annual
+AIP budget with obligations in its CPDO register. Chart.js 4.4.7 is already loaded from
+`cdn.jsdelivr.net` (`app.html:21`) and allowed by the CSP.
 
 ### 2.4 What an ObR is checked against today
 

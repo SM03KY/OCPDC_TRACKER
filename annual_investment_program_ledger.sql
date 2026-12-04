@@ -24,28 +24,13 @@ SET time_zone = "+00:00";
 -- --------------------------------------------------------
 
 --
--- Table structure for table `approval_requests`
+-- Table structure for table `aip_ref_counters`
 --
 
-CREATE TABLE `approval_requests` (
-  `request_identifier` varchar(80) NOT NULL,
-  `request_type` enum('budget_entry','obligation_register','budget_plan','performance') NOT NULL,
-  `action` enum('create','update','delete') NOT NULL,
-  `target_identifier` varchar(80) DEFAULT NULL,
-  `base_revision` int(10) UNSIGNED NOT NULL DEFAULT 0,
-  `payload` mediumtext NOT NULL,
-  `summary` varchar(400) NOT NULL DEFAULT '',
-  `status` enum('PENDING','APPROVED','REJECTED','SUPERSEDED','WITHDRAWN') NOT NULL DEFAULT 'PENDING',
-  `requested_by` int(10) UNSIGNED DEFAULT NULL,
-  `requested_at` timestamp NOT NULL DEFAULT current_timestamp(),
-  `decided_by` int(10) UNSIGNED DEFAULT NULL,
-  `decided_at` timestamp NULL DEFAULT NULL,
-  `decision_remarks` varchar(1000) NOT NULL DEFAULT ''
+CREATE TABLE `aip_ref_counters` (
+  `office_code` varchar(20) NOT NULL,
+  `last_number` int(10) UNSIGNED NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
---
--- Dumping data for table `approval_requests`
---
 
 -- --------------------------------------------------------
 
@@ -105,6 +90,7 @@ CREATE TABLE `executive_budget_entries` (
   `fiscal_year` int(10) UNSIGNED NOT NULL DEFAULT 2026,
   `implementing_office` varchar(160) NOT NULL,
   `budget_description` varchar(240) NOT NULL,
+  `account_code` varchar(80) NOT NULL DEFAULT '',
   `funding_source` varchar(80) NOT NULL,
   `personal_services` decimal(15,2) NOT NULL DEFAULT 0.00,
   `maintenance_operating` decimal(15,2) NOT NULL DEFAULT 0.00,
@@ -112,6 +98,9 @@ CREATE TABLE `executive_budget_entries` (
   `capital_outlay` decimal(15,2) NOT NULL DEFAULT 0.00,
   `revision` int(10) UNSIGNED NOT NULL DEFAULT 1,
   `remarks` varchar(1000) NOT NULL DEFAULT '',
+  `expenditure_indexes` longtext DEFAULT NULL,
+  `adopted_at` timestamp NULL DEFAULT NULL,
+  `adopted_by` int(10) unsigned DEFAULT NULL,
   `created_by` int(10) UNSIGNED DEFAULT NULL,
   `updated_by` int(10) UNSIGNED DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
@@ -228,7 +217,7 @@ INSERT INTO `offices` (`office_code`, `office_name`, `sector`, `created_at`) VAL
 ('OCCR', 'Office of the City Civil Registrar', 'General Public', '2026-10-10 15:31:19'),
 ('OCDRRMO', 'Office of the City Disaster Risk Reduction and Management Officer', 'General Public', '2026-10-10 15:31:19'),
 ('OCE', 'Office of the City Engineer', 'Economic', '2026-10-10 15:31:19'),
-('OCENRO', 'Office of the City Environment and Natural Resources Officer', 'Economic', '2026-10-10 15:31:19'),
+('OCENRO', 'Office of the City Environmental and Natural Resources Officer', 'Economic', '2026-10-10 15:31:19'),
 ('OCGSO', 'Office of the City General Services Officer', 'General Public', '2026-10-10 15:31:19'),
 ('OCHO', 'Office of the City Health Officer', 'Social Services', '2026-10-10 15:31:19'),
 ('OCHRMO', 'Office of the City Human Resources Management Officer', 'General Public', '2026-10-10 15:31:19'),
@@ -274,7 +263,7 @@ CREATE TABLE `users` (
   `user_identifier` int(10) UNSIGNED NOT NULL,
   `username` varchar(80) NOT NULL,
   `display_name` varchar(120) NOT NULL,
-  `role` enum('ENCODER','CPDC_ADMIN','BUDGET_ADMIN','MONITORING','IT_ADMIN') NOT NULL,
+  `role` enum('ENCODER','CPDC_ADMIN','BUDGET_ADMIN','IT_ADMIN') NOT NULL,
   `office_code` varchar(20) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT 1,
   `must_change_password` tinyint(1) NOT NULL DEFAULT 0,
@@ -289,6 +278,31 @@ CREATE TABLE `users` (
 -- --------------------------------------------------------
 
 --
+-- Table structure for table `executive_budget_augmentations`
+--
+
+CREATE TABLE `executive_budget_augmentations` (
+  `augmentation_identifier` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `fiscal_year` int(10) UNSIGNED NOT NULL,
+  `lender_budget_entry_identifier` varchar(80) NOT NULL,
+  `borrower_budget_entry_identifier` varchar(80) NOT NULL,
+  `expenditure_category` varchar(20) NOT NULL,
+  `amount` decimal(15,2) NOT NULL,
+  `remarks` varchar(1000) NOT NULL DEFAULT '',
+  `status` varchar(20) NOT NULL DEFAULT 'APPROVED',
+  `created_by` int(10) UNSIGNED DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `decided_by` int(10) UNSIGNED DEFAULT NULL,
+  `decided_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`augmentation_identifier`),
+  KEY `index_exec_budget_augmentations_lender` (`fiscal_year`,`lender_budget_entry_identifier`,`expenditure_category`),
+  KEY `index_exec_budget_augmentations_borrower` (`fiscal_year`,`borrower_budget_entry_identifier`,`expenditure_category`),
+  KEY `index_exec_budget_augmentations_status_year` (`fiscal_year`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Table structure for table `obligation_requests`
 --
 
@@ -296,7 +310,8 @@ CREATE TABLE `obligation_requests` (
   `request_identifier` varchar(80) NOT NULL,
   `obr_number` varchar(80) NOT NULL,
   `fiscal_year` int(10) unsigned NOT NULL,
-  `aip_entry_identifier` varchar(80) NOT NULL,
+  `aip_entry_identifier` varchar(80) DEFAULT NULL,
+  `budget_basis` enum('AIP_REGISTER','OFFICE_BUDGET') NOT NULL DEFAULT 'AIP_REGISTER',
   `office_code` varchar(20) NOT NULL,
   `request_date` date NOT NULL,
   `payee` varchar(180) NOT NULL,
@@ -333,15 +348,10 @@ CREATE TABLE `obligation_requests` (
 -- Indexes for dumped tables
 --
 
+-- Indexes for table `aip_ref_counters`
 --
--- Indexes for table `approval_requests`
---
-ALTER TABLE `approval_requests`
-  ADD PRIMARY KEY (`request_identifier`),
-  ADD KEY `index_approval_requests_status` (`status`,`request_type`),
-  ADD KEY `index_approval_requests_target` (`request_type`,`target_identifier`),
-  ADD KEY `index_approval_requests_requested_by` (`requested_by`),
-  ADD KEY `foreign_key_approval_requests_decided_by` (`decided_by`);
+ALTER TABLE `aip_ref_counters`
+  ADD PRIMARY KEY (`office_code`);
 
 --
 -- Indexes for table `audit_logs`
@@ -374,7 +384,8 @@ ALTER TABLE `executive_budget_entries`
   ADD KEY `index_executive_budget_entries_aip` (`aip_entry_identifier`),
   ADD KEY `index_executive_budget_entries_fiscal_year` (`fiscal_year`),
   ADD KEY `foreign_key_executive_budget_entries_created_by` (`created_by`),
-  ADD KEY `foreign_key_executive_budget_entries_updated_by` (`updated_by`);
+  ADD KEY `foreign_key_executive_budget_entries_updated_by` (`updated_by`),
+  ADD KEY `foreign_key_executive_budget_entries_adopted_by` (`adopted_by`);
 
 --
 -- Indexes for table `fiscal_years`
@@ -477,13 +488,6 @@ ALTER TABLE `users`
 --
 
 --
--- Constraints for table `approval_requests`
---
-ALTER TABLE `approval_requests`
-  ADD CONSTRAINT `approval_requests_ibfk_1` FOREIGN KEY (`requested_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL,
-  ADD CONSTRAINT `approval_requests_ibfk_2` FOREIGN KEY (`decided_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL;
-
---
 -- Constraints for table `audit_logs`
 --
 ALTER TABLE `audit_logs`
@@ -495,7 +499,17 @@ ALTER TABLE `audit_logs`
 ALTER TABLE `executive_budget_entries`
   ADD CONSTRAINT `executive_budget_entries_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL,
   ADD CONSTRAINT `executive_budget_entries_ibfk_2` FOREIGN KEY (`updated_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL,
+  ADD CONSTRAINT `executive_budget_entries_ibfk_4` FOREIGN KEY (`adopted_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL,
   ADD CONSTRAINT `executive_budget_entries_ibfk_3` FOREIGN KEY (`aip_entry_identifier`) REFERENCES `ledger_entries` (`ledger_entry_identifier`);
+
+--
+-- Constraints for table `executive_budget_augmentations`
+--
+ALTER TABLE `executive_budget_augmentations`
+  ADD CONSTRAINT `foreign_key_exec_budget_augmentations_lender` FOREIGN KEY (`lender_budget_entry_identifier`) REFERENCES `executive_budget_entries` (`budget_entry_identifier`) ON DELETE RESTRICT,
+  ADD CONSTRAINT `foreign_key_exec_budget_augmentations_borrower` FOREIGN KEY (`borrower_budget_entry_identifier`) REFERENCES `executive_budget_entries` (`budget_entry_identifier`) ON DELETE RESTRICT,
+  ADD CONSTRAINT `foreign_key_exec_budget_augmentations_creator` FOREIGN KEY (`created_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL,
+  ADD CONSTRAINT `foreign_key_exec_budget_augmentations_decider` FOREIGN KEY (`decided_by`) REFERENCES `users` (`user_identifier`) ON DELETE SET NULL;
 
 --
 -- Constraints for table `ledger_entries`

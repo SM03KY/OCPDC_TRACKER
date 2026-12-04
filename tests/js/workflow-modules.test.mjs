@@ -252,7 +252,7 @@ test("the CPDO arithmetic applies adjustments and sums obligations", () => {
     assert.equal(getCpdoAdjustedAppropriation({ appropriation: 10 }), 10);
 });
 
-test("budget entries remain editable and deletable even without an AIP link", () => {
+test("budget entry actions do not add an ObR shortcut", () => {
     const officeLevel = buildExecutiveBudgetEntryActions({
         canWrite: true,
         entry: { id: "budget-1", office: "Office of the Mayor", description: "Contingency support", aipEntryId: "" }
@@ -270,8 +270,8 @@ test("budget entries remain editable and deletable even without an AIP link", ()
 
     assert.match(officeLevel, /data-action="deleteExecutiveBudgetEntry"/);
     assert.match(officeLevel, /data-action="openExecutiveBudgetForm"/);
-    assert.doesNotMatch(officeLevel, /openCpdoRegister/);
-    assert.match(linked, /data-action="openCpdoRegister"/);
+    assert.doesNotMatch(officeLevel, /openCpdoRegister|Obligation Request/);
+    assert.doesNotMatch(linked, /openCpdoRegister|Obligation Request/);
     assert.match(readOnly, /Read only/);
 });
 
@@ -380,6 +380,10 @@ test("a closed fiscal year is the one the shell warns about", () => {
     ] };
     assert.equal(fiscalYearLocked(session, 2026), true);
     assert.equal(fiscalYearLocked(session, 2027), false);
+    assert.equal(fiscalYearLocked({ activeFiscalYear: 2028, fiscalYears: [
+        { year: 2027, status: "OPEN" },
+        { year: 2028, status: "OPEN", isActive: true }
+    ] }, 2027), true, "an older year cannot remain writable just because its stored status was open");
     // The year arrives as a number from the picker and as text from a query, and both must work.
     assert.equal(fiscalYearLocked(session, "2026"), true);
     // A year the session does not list has not been closed, and lower case is the same status.

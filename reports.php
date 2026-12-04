@@ -5,11 +5,11 @@ declare(strict_types=1);
 /**
  * The reports hub.
  *
- * Requirement: a Reports hub backed only by posted data in the selected fiscal year and the
- * reader's permitted office scope, offering a printable HTML report and a matching CSV export
+ * Requirement: a Reports hub backed by saved office objects and posted AIP data in the selected
+ * fiscal year and the reader's permitted office scope, offering a printable HTML report and a matching CSV export
  * for each report: the AIP register, project monitoring, the Executive Budget recap, the CPDO
- * obligation register, analytics/exceptions, and the fiscal-year comparison. No spreadsheet
- * editing, no XLSX.
+ * obligation register, analytics/exceptions, and the fiscal-year comparison. Linked financial
+ * source rows accompany each report without replacing its existing report-specific table.
  *
  * Everything here is pure: it takes the entries and budget rows the caller has already scoped to
  * a year and returns a report structure -- title, columns, rows, totals, no-data state. api.php
@@ -41,15 +41,15 @@ function report_catalog(): array
         ],
         'exec_budget_recap' => [
             'label' => 'Executive Budget Recap',
-            'description' => 'Executive Budget entries grouped by implementing office and funding source.',
+            'description' => 'Executive Budget entries and office Objects of Expenditure grouped by implementing office and funding source.',
         ],
         'cpdo_obligation_register' => [
             'label' => 'Obligation Request',
-            'description' => 'Adjusted appropriation and obligations recorded in each posted projects obligation register.',
+            'description' => 'Adjusted appropriation and obligations from posted project registers and office Objects of Expenditure.',
         ],
         'analytics_exceptions' => [
             'label' => 'Analytics & Exceptions',
-            'description' => 'Posted projects flagged for over-obligation, idle funds, a financial/physical gap or spending without progress.',
+            'description' => 'All posted projects, including those without flags for over-obligation, idle funds, a financial/physical gap or spending without progress.',
         ],
         'fiscal_comparison' => [
             'label' => 'Fiscal Year Comparison',
@@ -131,6 +131,9 @@ function report_entry_total(array $entry): float
 /** Scope: only posted rows, only the chosen fiscal year, only the permitted office. */
 function report_scope_entries(array $entries, int $year, ?string $officeCode): array
 {
+    if ($officeCode === '') {
+        return [];
+    }
     $scoped = [];
     foreach ($entries as $entry) {
         if ((int)($entry['fiscalYear'] ?? 0) !== $year) {
@@ -139,7 +142,7 @@ function report_scope_entries(array $entries, int $year, ?string $officeCode): a
         if (($entry['status'] ?? '') !== 'POSTED') {
             continue;
         }
-        if ($officeCode !== null && $officeCode !== '' && !analytics_entry_is_in_office($entry, $officeCode)) {
+        if ($officeCode !== null && !analytics_entry_is_in_office($entry, $officeCode)) {
             continue;
         }
         $scoped[] = $entry;
@@ -148,15 +151,355 @@ function report_scope_entries(array $entries, int $year, ?string $officeCode): a
     return $scoped;
 }
 
-/** Budget entries are already in the fiscal year they were written for; scope by office title. */
-function report_scope_budgets(array $budgets): array
+/** Budget rows are already in the fiscal year they were written for; scope them to the permitted office. */
+function report_scope_budgets(array $budgets, ?string $officeCode = null): array
 {
-    $scoped = array_values(array_filter($budgets, static fn(array $row): bool => ($row['deleted'] ?? false) !== true));
+    if ($officeCode === '') {
+        return [];
+    }
+    $scoped = array_values(array_filter($budgets, static function (array $row) use ($officeCode): bool {
+        return ($row['deleted'] ?? false) !== true
+            && ($officeCode === null || (string)($row['officeCode'] ?? '') === $officeCode);
+    }));
     usort($scoped, static fn(array $a, array $b): int => strcmp(
         (string)($a['office'] ?? '') . '|' . (string)($a['fundingSource'] ?? '') . '|' . (string)($a['description'] ?? ''),
         (string)($b['office'] ?? '') . '|' . (string)($b['fundingSource'] ?? '') . '|' . (string)($b['description'] ?? '')
     ));
     return $scoped;
+}
+
+/** Normalize standalone office Objects of Expenditure to the Executive Budget recap row shape. */
+function report_office_object_budget_rows(array $officeObjects): array
+{
+    $rows = [];
+    $specialPurposeSources = [
+        '20% Development Fund',
+        'LDRRMF (5% Calamity)',
+        'GAD Fund',
+        'Other Special Purpose Appropriation',
+    ];
+    foreach ($officeObjects as $object) {
+        if (!is_array($object)) {
+            continue;
+        }
+        $source = trim((string)($object['fundingSource'] ?? ''));
+        if ($source === '') {
+            $source = trim((string)($object['spaSource'] ?? '')) ?: 'General Fund';
+        }
+        $amount = (float)($object['annualBudget'] ?? 0);
+        $specialPurpose = in_array($source, $specialPurposeSources, true);
+        $line = strtoupper(trim((string)($object['category'] ?? '')));
+        $description = trim((string)($object['accountExpense'] ?? ''));
+        $rows[] = [
+            'aipRefCode' => (string)($object['aipRefOffice'] ?? ''),
+            'office' => (string)($object['officeName'] ?? ''),
+            'officeCode' => (string)($object['officeCode'] ?? ''),
+            'fundingSource' => $source,
+            'description' => $description,
+            'accountCode' => (string)($object['accountCode'] ?? ''),
+            'psAmount' => !$specialPurpose && $line === 'PS' ? $amount : 0.0,
+            'mooeAmount' => !$specialPurpose && $line === 'MOOE' ? $amount : 0.0,
+            'feAmount' => !$specialPurpose && $line === 'FE' ? $amount : 0.0,
+            'coAmount' => !$specialPurpose && $line === 'CO' ? $amount : 0.0,
+            'specialPurposeAmount' => $specialPurpose ? $amount : 0.0,
+        ];
+    }
+    return $rows;
+}
+
+function report_scope_office_objects(array $officeObjects, ?string $officeCode): array
+{
+    if ($officeCode === '') {
+        return [];
+    }
+    return array_values(array_filter($officeObjects, static function (array $object) use ($officeCode): bool {
+        return $officeCode === null
+            || strcasecmp((string)($object['officeCode'] ?? ''), $officeCode) === 0;
+    }));
+}
+
+function report_office_object_register_totals(array $object, array $requests): array
+{
+    $lineCategories = [
+        'PS' => 'psAmount',
+        'MOOE' => 'mooeAmount',
+        'FE' => 'feAmount',
+        'CO' => 'coAmount',
+        'DEVF' => 'specialPurposeAmount',
+        'LDRR' => 'specialPurposeAmount',
+        'GAD' => 'specialPurposeAmount',
+        'OTHR' => 'specialPurposeAmount',
+    ];
+    $line = strtoupper(trim((string)($object['category'] ?? '')));
+    $indexCategory = $lineCategories[$line] ?? '';
+    $indexes = is_array($object['expenditureIndexes'] ?? null) ? $object['expenditureIndexes'] : [];
+    $records = [];
+    $appropriation = 0.0;
+    foreach ($indexes as $index) {
+        if (!is_array($index) || ($index['category'] ?? '') !== $indexCategory) {
+            continue;
+        }
+        $appropriation += max(0.0, (float)($index['appropriation'] ?? 0));
+        foreach (($index['transactions'] ?? []) as $transaction) {
+            if (!is_array($transaction)) {
+                continue;
+            }
+            $records[] = [
+                'date' => (string)($transaction['date'] ?? ''),
+                'obreNumber' => (string)($transaction['obreNumber'] ?? ''),
+                'description' => (string)($transaction['description'] ?? ''),
+                'amount' => max(0.0, (float)($transaction['amount'] ?? 0)),
+            ];
+        }
+    }
+    foreach ($requests as $request) {
+        if (!is_array($request)
+            || strcasecmp((string)($request['officeCode'] ?? ''), (string)($object['officeCode'] ?? '')) !== 0
+            || strtoupper(trim((string)($request['expenseLine'] ?? ''))) !== $line
+            || trim((string)($request['accountCode'] ?? '')) !== trim((string)($object['accountCode'] ?? ''))
+            || trim((string)($request['accountExpense'] ?? '')) !== trim((string)($object['accountExpense'] ?? ''))) {
+            continue;
+        }
+        $records[] = [
+            'date' => (string)($request['date'] ?? ''),
+            'obreNumber' => (string)($request['obreNumber'] ?? ''),
+            'description' => (string)($request['particulars'] ?: $request['payee'] ?: ''),
+            'amount' => max(0.0, (float)($request['amount'] ?? 0)),
+        ];
+    }
+    $uniqueRecords = [];
+    foreach ($records as $record) {
+        $obreNumber = strtolower(trim($record['obreNumber']));
+        $key = implode('|', [
+            $record['date'],
+            $obreNumber,
+            number_format($record['amount'], 2, '.', ''),
+            $obreNumber === '' ? strtolower(trim($record['description'])) : '',
+        ]);
+        $uniqueRecords[$key] = $record;
+    }
+    return [
+        'accounts' => count($indexes),
+        'appropriation' => $appropriation > 0.0 ? $appropriation : max(0.0, (float)($object['annualBudget'] ?? 0)),
+        'obligated' => array_sum(array_column($uniqueRecords, 'amount')),
+    ];
+}
+
+function report_executive_budget_register_totals(array $budget, int $year): array
+{
+    $indexes = is_array($budget['expenditureIndexes'] ?? null) ? $budget['expenditureIndexes'] : [];
+    $indexedAppropriation = 0.0;
+    $obligated = 0.0;
+    foreach ($indexes as $index) {
+        if (!is_array($index)) {
+            continue;
+        }
+        $indexedAppropriation += max(0.0, (float)($index['appropriation'] ?? 0));
+        $obligated += report_monitoring_transaction_total((array)($index['transactions'] ?? []), $year);
+    }
+    $annualAmount = report_executive_budget_annual_amount($budget);
+    return [
+        'accounts' => count($indexes),
+        'appropriation' => $annualAmount > 0.0 ? $annualAmount : $indexedAppropriation,
+        'obligated' => $obligated,
+    ];
+}
+
+function report_monitoring_transaction_total(array $transactions, int $year): float
+{
+    $total = 0.0;
+    foreach ($transactions as $transaction) {
+        if (!is_array($transaction)
+            || (int)substr((string)($transaction['date'] ?? ''), 0, 4) !== $year) {
+            continue;
+        }
+        $total += max(0.0, (float)($transaction['amount'] ?? 0));
+    }
+    return $total;
+}
+
+function report_executive_budget_annual_amount(array $budget): float
+{
+    $specialPurposeSources = [
+        '20% Development Fund',
+        'LDRRMF (5% Calamity)',
+        'GAD Fund',
+        'Other Special Purpose Appropriation',
+    ];
+    if (in_array((string)($budget['fundingSource'] ?? ''), $specialPurposeSources, true)) {
+        return max(0.0, (float)($budget['specialPurposeAmount'] ?? 0));
+    }
+    return max(0.0, (float)($budget['psAmount'] ?? 0))
+        + max(0.0, (float)($budget['mooeAmount'] ?? 0))
+        + max(0.0, (float)($budget['feAmount'] ?? 0))
+        + max(0.0, (float)($budget['coAmount'] ?? 0));
+}
+
+function report_financial_source_rows(
+    array $entries,
+    array $budgets,
+    array $officeObjects,
+    array $officeRequests,
+    int $year,
+    ?string $officeCode = null
+): array {
+    $rows = [];
+    $budgetIndexKeys = [];
+    $addRow = static function (
+        string $source,
+        string $office,
+        string $sourceOfficeCode,
+        string $reference,
+        string $fundingSource,
+        string $description,
+        string $accountCode,
+        float $appropriation,
+        float $obligated
+    ) use (&$rows, $year): void {
+        $rows[] = [
+            'source' => $source,
+            'fiscalYear' => $year,
+            'office' => $office,
+            'officeCode' => $sourceOfficeCode,
+            'aipRefCode' => $reference,
+            'fundingSource' => $fundingSource,
+            'description' => $description,
+            'accountCode' => $accountCode,
+            'appropriation' => $appropriation,
+            'obligated' => $obligated,
+            'available' => $appropriation - $obligated,
+        ];
+    };
+
+    foreach (report_scope_budgets($budgets, $officeCode) as $budget) {
+        $indexes = is_array($budget['expenditureIndexes'] ?? null) ? $budget['expenditureIndexes'] : [];
+        $sourceOfficeCode = (string)($budget['officeCode'] ?? '');
+        $office = (string)($budget['office'] ?? '');
+        $reference = (string)($budget['aipRefCode'] ?? $budget['aipRefOffice'] ?? '');
+        $fundingSource = (string)($budget['fundingSource'] ?? '');
+        if ($indexes === []) {
+            $addRow(
+                'Executive Budget',
+                $office,
+                $sourceOfficeCode,
+                $reference,
+                $fundingSource,
+                (string)($budget['description'] ?? ''),
+                (string)($budget['accountCode'] ?? ''),
+                report_executive_budget_annual_amount($budget),
+                0.0
+            );
+            continue;
+        }
+        $indexedAppropriation = 0.0;
+        foreach ($indexes as $index) {
+            if (!is_array($index)) {
+                continue;
+            }
+            $accountCode = trim((string)($index['accountCode'] ?? $budget['accountCode'] ?? ''));
+            $description = trim((string)($index['expense'] ?? $budget['description'] ?? ''));
+            $appropriation = max(0.0, (float)($index['appropriation'] ?? 0));
+            $indexedAppropriation += $appropriation;
+            $budgetIndexKeys[] = implode("\0", [
+                (string)($budget['aipEntryId'] ?? ''),
+                strtoupper($accountCode),
+                strtolower(preg_replace('/\s+/', ' ', $description) ?? $description),
+            ]);
+            $addRow(
+                'Executive Budget',
+                $office,
+                $sourceOfficeCode,
+                $reference,
+                $fundingSource,
+                $description,
+                $accountCode,
+                $appropriation,
+                report_monitoring_transaction_total((array)($index['transactions'] ?? []), $year)
+            );
+        }
+        $budgetAmount = report_executive_budget_annual_amount($budget);
+        $unallocated = max(0.0, $budgetAmount - $indexedAppropriation);
+        if ($unallocated > 0.005) {
+            $addRow(
+                'Executive Budget',
+                $office,
+                $sourceOfficeCode,
+                $reference,
+                $fundingSource,
+                'Unallocated budget balance',
+                '',
+                $unallocated,
+                0.0
+            );
+        }
+    }
+
+    foreach (report_scope_office_objects($officeObjects, $officeCode) as $object) {
+        $totals = report_office_object_register_totals($object, $officeRequests);
+        $appropriation = (float)($object['annualBudget'] ?? 0);
+        if ($appropriation <= 0.0) {
+            $appropriation = $totals['appropriation'];
+        }
+        $addRow(
+            'Office OoE',
+            (string)($object['officeName'] ?? ''),
+            (string)($object['officeCode'] ?? ''),
+            (string)($object['aipRefOffice'] ?? ''),
+            (string)($object['fundingSource'] ?? ''),
+            (string)($object['accountExpense'] ?? ''),
+            (string)($object['accountCode'] ?? ''),
+            max(0.0, $appropriation),
+            $totals['obligated']
+        );
+    }
+
+    foreach (report_scope_entries($entries, $year, $officeCode) as $entry) {
+        $addRow(
+            'AIP',
+            (string)($entry['officeDepartment'] ?? ''),
+            (string)($entry['officeCode'] ?? ''),
+            (string)($entry['aipRefCode'] ?? ''),
+            (string)($entry['fundingSource'] ?? ''),
+            (string)($entry['ppaDescription'] ?? ''),
+            '',
+            report_entry_total($entry),
+            analytics_performance_totals($entry, 'obligated')
+        );
+        $entryId = (string)($entry['id'] ?? '');
+        foreach (($entry['cpdoRegister']['indexes'] ?? []) as $index) {
+            if (!is_array($index)) {
+                continue;
+            }
+            $accountCode = trim((string)($index['accountCode'] ?? ''));
+            $description = trim((string)($index['expense'] ?? ''));
+            $indexKey = implode("\0", [
+                $entryId,
+                strtoupper($accountCode),
+                strtolower(preg_replace('/\s+/', ' ', $description) ?? $description),
+            ]);
+            if (in_array($indexKey, $budgetIndexKeys, true)) {
+                continue;
+            }
+            $register = analytics_register_totals(['cpdoRegister' => ['indexes' => [$index]]]);
+            $addRow(
+                'PPA Monitoring',
+                (string)($entry['officeDepartment'] ?? ''),
+                (string)($entry['officeCode'] ?? ''),
+                (string)($entry['aipRefCode'] ?? ''),
+                (string)($entry['fundingSource'] ?? ''),
+                $description,
+                $accountCode,
+                $register['appropriation'],
+                $register['obligated']
+            );
+        }
+    }
+
+    usort($rows, static fn(array $left, array $right): int => strnatcasecmp(
+        $left['office'] . '|' . $left['source'] . '|' . $left['aipRefCode'] . '|' . $left['accountCode'] . '|' . $left['description'],
+        $right['office'] . '|' . $right['source'] . '|' . $right['aipRefCode'] . '|' . $right['accountCode'] . '|' . $right['description']
+    ));
+    return $rows;
 }
 
 /** The row label a comparison groups under: the office, or the funding source. */
@@ -178,7 +521,7 @@ function report_comparison_label(array $entry, string $group): string
  * of money movement needs the pair -- the annual program alone says nothing about whether it was
  * released, and a release alone says nothing about whether it was used.
  */
-function report_entity_readings(array $entries, string $group): array
+function report_entity_readings(array $entries, string $group, array $officeObligationsByReference = []): array
 {
     $readings = [];
     foreach ($entries as $entry) {
@@ -186,10 +529,35 @@ function report_entity_readings(array $entries, string $group): array
         $reading = $readings[$label] ?? ['total' => 0.0, 'released' => 0.0, 'obligated' => 0.0];
         $reading['total'] += report_entry_total($entry);
         $reading['released'] += analytics_performance_totals($entry, 'released');
-        $reading['obligated'] += analytics_performance_totals($entry, 'obligated');
+        $referenceKey = analytics_aip_reference_key(
+            (string)($entry['officeCode'] ?? ''),
+            (string)($entry['aipRefCode'] ?? '')
+        );
+        $reading['obligated'] += array_key_exists($referenceKey, $officeObligationsByReference)
+            ? $officeObligationsByReference[$referenceKey]
+            : analytics_performance_totals($entry, 'obligated');
         $readings[$label] = $reading;
     }
     return $readings;
+}
+
+/** The linked OoE obligation reading, keyed the same way the analytics dashboard matches AIP refs. */
+function report_analytics_obligations_by_reference(array $analyticsRows): array
+{
+    $obligations = [];
+    foreach ($analyticsRows as $row) {
+        if (!is_array($row) || ($row['ooeLinked'] ?? false) !== true) {
+            continue;
+        }
+        $key = analytics_aip_reference_key(
+            (string)($row['officeCode'] ?? ''),
+            (string)($row['aipRefCode'] ?? '')
+        );
+        if ($key !== '') {
+            $obligations[$key] = max(0.0, (float)($row['ooeObligated'] ?? $row['obligated'] ?? 0));
+        }
+    }
+    return $obligations;
 }
 
 /** The reading of an entity that is absent from one of the two years: nothing recorded there. */
@@ -245,10 +613,24 @@ function report_comparison_money_keys(): array
  * exists to show. Where the earlier year is zero the percentage has no meaning, so it is null --
  * rendered as a dash -- rather than an infinite growth rate.
  */
-function report_comparison_rows(array $baseEntries, array $laterEntries, string $group): array
+function report_comparison_rows(
+    array $baseEntries,
+    array $laterEntries,
+    string $group,
+    array $baseAnalyticsRows = [],
+    array $laterAnalyticsRows = []
+): array
 {
-    $base = report_entity_readings($baseEntries, $group);
-    $later = report_entity_readings($laterEntries, $group);
+    $base = report_entity_readings(
+        $baseEntries,
+        $group,
+        report_analytics_obligations_by_reference($baseAnalyticsRows)
+    );
+    $later = report_entity_readings(
+        $laterEntries,
+        $group,
+        report_analytics_obligations_by_reference($laterAnalyticsRows)
+    );
     $labels = array_keys($base + $later);
     sort($labels, SORT_NATURAL | SORT_FLAG_CASE);
     $rows = [];
@@ -299,10 +681,44 @@ function build_report(string $type, array $options): array
         throw new ValidationException('Choose one of the available reports.');
     }
     $year = (int)($options['year'] ?? aip_baseline_fiscal_year());
-    $officeCode = isset($options['officeCode']) && $options['officeCode'] !== '' ? (string)$options['officeCode'] : null;
-    $officeLabel = (string)($options['officeLabel'] ?? ($officeCode === null ? 'All offices' : aip_office_name($officeCode)));
+    $officeCode = array_key_exists('officeCode', $options) && $options['officeCode'] !== null
+        ? (string)$options['officeCode']
+        : null;
+    $officeLabel = (string)($options['officeLabel'] ?? ($officeCode === null
+        ? 'All offices'
+        : ($officeCode === '' ? 'No office assigned' : aip_office_name($officeCode))));
     $entries = report_scope_entries($options['entries'] ?? [], $year, $officeCode);
-    $budgets = report_scope_budgets($options['budgets'] ?? []);
+    $officeObjects = report_scope_office_objects((array)($options['officeObjects'] ?? []), $officeCode);
+    $officeRequests = (array)($options['officeRequests'] ?? []);
+    $financialSources = report_financial_source_rows(
+        $entries,
+        (array)($options['budgets'] ?? []),
+        $officeObjects,
+        $officeRequests,
+        $year,
+        $officeCode
+    );
+    $compareYearForSources = (int)($options['compareYear'] ?? 0);
+    if ($type === 'fiscal_comparison' && $compareYearForSources > 0) {
+        $financialSources = array_merge(
+            $financialSources,
+            report_financial_source_rows(
+                (array)($options['compareEntries'] ?? []),
+                (array)($options['compareBudgets'] ?? []),
+                (array)($options['compareOfficeObjects'] ?? []),
+                (array)($options['compareOfficeRequests'] ?? []),
+                $compareYearForSources,
+                $officeCode
+            )
+        );
+    }
+    $officeObligationsByReference = report_analytics_obligations_by_reference(
+        (array)($options['analyticsRows'] ?? [])
+    );
+    $budgets = report_scope_budgets(array_merge(
+        $options['budgets'] ?? [],
+        report_office_object_budget_rows($officeObjects)
+    ), $officeCode);
 
     $catalog = report_catalog();
     $report = [
@@ -317,6 +733,7 @@ function build_report(string $type, array $options): array
         'rows' => [],
         'totals' => [],
         'moneyKeys' => [],
+        'financialSources' => $financialSources,
         'notes' => [],
         'empty' => false,
     ];
@@ -371,7 +788,13 @@ function build_report(string $type, array $options): array
             ];
             foreach ($entries as $entry) {
                 $released = analytics_performance_totals($entry, 'released');
-                $obligated = analytics_performance_totals($entry, 'obligated');
+                $referenceKey = analytics_aip_reference_key(
+                    (string)($entry['officeCode'] ?? ''),
+                    (string)($entry['aipRefCode'] ?? '')
+                );
+                $obligated = array_key_exists($referenceKey, $officeObligationsByReference)
+                    ? $officeObligationsByReference[$referenceKey]
+                    : analytics_performance_totals($entry, 'obligated');
                 $target = analytics_physical_totals($entry, 'target');
                 $actual = analytics_physical_totals($entry, 'actual');
                 $report['rows'][] = [
@@ -392,14 +815,16 @@ function build_report(string $type, array $options): array
 
         case 'exec_budget_recap':
             $report['columns'] = [
-                report_column('aipRefCode', 'AIP Ref Code'),
+                report_column('aipRefCode', 'AIP Ref / Office'),
                 report_column('office', 'Implementing Office'),
                 report_column('fundingSource', 'Funding Source'),
                 report_column('description', 'Budget Description'),
+                report_column('accountCode', 'Account Code'),
                 report_column('psAmount', 'Personal Services', 'currency', 'right'),
                 report_column('mooeAmount', 'MOOE', 'currency', 'right'),
                 report_column('feAmount', 'Financial Expenses', 'currency', 'right'),
                 report_column('coAmount', 'Capital Outlay', 'currency', 'right'),
+                report_column('specialPurposeAmount', 'Special Purpose Appropriation', 'currency', 'right'),
                 report_column('total', 'Total', 'currency', 'right'),
             ];
             foreach ($budgets as $budget) {
@@ -407,19 +832,22 @@ function build_report(string $type, array $options): array
                 $mooe = (float)($budget['mooeAmount'] ?? 0);
                 $fe = (float)($budget['feAmount'] ?? 0);
                 $co = (float)($budget['coAmount'] ?? 0);
+                $specialPurpose = (float)($budget['specialPurposeAmount'] ?? 0);
                 $report['rows'][] = [
                     'aipRefCode' => (string)($budget['aipRefCode'] ?? ''),
                     'office' => (string)($budget['office'] ?? ''),
                     'fundingSource' => (string)($budget['fundingSource'] ?? ''),
                     'description' => (string)($budget['description'] ?? ''),
+                    'accountCode' => (string)($budget['accountCode'] ?? ''),
                     'psAmount' => $ps,
                     'mooeAmount' => $mooe,
                     'feAmount' => $fe,
                     'coAmount' => $co,
-                    'total' => $ps + $mooe + $fe + $co,
+                    'specialPurposeAmount' => $specialPurpose,
+                    'total' => $ps + $mooe + $fe + $co + $specialPurpose,
                 ];
             }
-            $report['moneyKeys'] = ['psAmount', 'mooeAmount', 'feAmount', 'coAmount', 'total'];
+            $report['moneyKeys'] = ['psAmount', 'mooeAmount', 'feAmount', 'coAmount', 'specialPurposeAmount', 'total'];
             break;
 
         case 'cpdo_obligation_register':
@@ -448,6 +876,35 @@ function build_report(string $type, array $options): array
                     'balance' => $totals['appropriation'] - $totals['obligated'],
                 ];
             }
+            $executiveBudgets = report_scope_budgets((array)($options['budgets'] ?? []), $officeCode);
+            foreach ($executiveBudgets as $budget) {
+                $totals = report_executive_budget_register_totals($budget, $year);
+                $reference = trim((string)($budget['aipRefCode'] ?? ''))
+                    ?: trim((string)($budget['aipRefOffice'] ?? ''));
+                $description = trim((string)($budget['description'] ?? ''))
+                    ?: trim((string)($budget['accountCode'] ?? ''));
+                $report['rows'][] = [
+                    'aipRefCode' => $reference,
+                    'ppaDescription' => $description,
+                    'officeDepartment' => (string)($budget['office'] ?? ''),
+                    'accounts' => $totals['accounts'],
+                    'appropriation' => $totals['appropriation'],
+                    'obligated' => $totals['obligated'],
+                    'balance' => $totals['appropriation'] - $totals['obligated'],
+                ];
+            }
+            foreach ($officeObjects as $object) {
+                $totals = report_office_object_register_totals($object, $officeRequests);
+                $report['rows'][] = [
+                    'aipRefCode' => (string)($object['aipRefOffice'] ?? ''),
+                    'ppaDescription' => 'Office Object: ' . (string)($object['accountExpense'] ?? ''),
+                    'officeDepartment' => (string)($object['officeName'] ?? ''),
+                    'accounts' => $totals['accounts'],
+                    'appropriation' => $totals['appropriation'],
+                    'obligated' => $totals['obligated'],
+                    'balance' => $totals['appropriation'] - $totals['obligated'],
+                ];
+            }
             $report['moneyKeys'] = ['appropriation', 'obligated', 'balance'];
             break;
 
@@ -465,7 +922,10 @@ function build_report(string $type, array $options): array
             ];
             // The exception engine is already office-aware; pass the scoped entries so the
             // report's rows and its KPIs describe the same set.
-            $analysis = analytics_report($entries, null);
+            $analysisRows = (array)($options['analyticsRows'] ?? []);
+            $analysis = $analysisRows !== []
+                ? ['rows' => $analysisRows]
+                : analytics_report($entries, null);
             $kindLabels = analytics_kinds();
             foreach ($analysis['rows'] as $row) {
                 $report['rows'][] = [
@@ -477,7 +937,7 @@ function build_report(string $type, array $options): array
                     'obligated' => (float)$row['obligated'],
                     'utilization' => $row['utilization'],
                     'progress' => $row['progress'],
-                    'exceptions' => implode('; ', array_map(static fn(string $kind): string => $kindLabels[$kind]['label'] ?? $kind, $row['kinds'])),
+                    'exceptions' => implode('; ', array_map(static fn(string $kind): string => $kindLabels[$kind]['label'] ?? $kind, $row['kinds'])) ?: 'Not flagged',
                 ];
             }
             $report['moneyKeys'] = ['appropriation', 'released', 'obligated'];
@@ -498,6 +958,9 @@ function build_report(string $type, array $options): array
                 : (array)($options['compareEntries'] ?? []);
             $baseEntries = report_scope_entries($entriesFor($baseYear), $baseYear, $officeCode);
             $laterEntries = report_scope_entries($entriesFor($laterYear), $laterYear, $officeCode);
+            $analyticsRowsFor = static fn(int $wanted): array => $wanted === $year
+                ? (array)($options['analyticsRows'] ?? [])
+                : (array)($options['compareAnalyticsRows'] ?? []);
 
             $report['fiscalYear'] = $baseYear;
             $report['fiscalYearLabel'] = aip_fiscal_year_label($baseYear);
@@ -525,7 +988,13 @@ function build_report(string $type, array $options): array
                 report_column('compareUtilization', $report['compareFiscalYearLabel'] . ' Utilization', 'percent', 'right'),
                 report_column('utilizationChange', 'Utilization Change (pp)', 'percent', 'right'),
             ];
-            $report['rows'] = report_comparison_rows($baseEntries, $laterEntries, $group);
+            $report['rows'] = report_comparison_rows(
+                $baseEntries,
+                $laterEntries,
+                $group,
+                $analyticsRowsFor($baseYear),
+                $analyticsRowsFor($laterYear)
+            );
             $report['moneyKeys'] = report_comparison_money_keys();
             break;
     }
@@ -561,7 +1030,7 @@ function build_report(string $type, array $options): array
         $report['notes'][] = 'Every ' . strtolower($report['groupLabel']) . ' that posted in either year is listed. A dash in the change column means the earlier year held nothing to measure against.';
         $report['notes'][] = 'Released and obligated are the posted quarterly performance figures each year actually recorded; utilization is obligated over released. A dash in a utilization column means that year released nothing to measure against, and a dash in the utilization change means one of the two years did.';
     }
-    $report['notes'][] = 'Generated from posted records only. Encoders should reconcile any draft or pending work before it is treated as official.';
+    $report['notes'][] = 'Report-specific AIP rows include posted records only. Linked financial source rows reflect the saved Executive Budget and OoE data for this fiscal year.';
     return $report;
 }
 
@@ -618,6 +1087,31 @@ function report_csv(array $report): string
     }
     foreach ($report['notes'] as $note) {
         $lines[] = csv_row(['Note: ' . $note]);
+    }
+    if (($report['financialSources'] ?? []) !== []) {
+        $lines[] = '';
+        $lines[] = csv_row(['Linked AIP, Executive Budget, OoE and PPA Monitoring data']);
+        $sourceColumns = [
+            'source' => 'Source',
+            'fiscalYear' => 'Fiscal Year',
+            'office' => 'Office',
+            'aipRefCode' => 'AIP Reference',
+            'fundingSource' => 'Funding Source',
+            'description' => 'Object / PPA',
+            'accountCode' => 'Account Code',
+            'appropriation' => 'Annual Budget',
+            'obligated' => 'Obligated',
+            'available' => 'Available',
+        ];
+        $lines[] = csv_row(array_values($sourceColumns));
+        foreach ($report['financialSources'] as $sourceRow) {
+            $lines[] = csv_row(array_map(static function (string $key) use ($sourceRow): string {
+                $value = $sourceRow[$key] ?? '';
+                return in_array($key, ['appropriation', 'obligated', 'available'], true)
+                    ? number_format((float)$value, 2, '.', '')
+                    : (string)$value;
+            }, array_keys($sourceColumns)));
+        }
     }
     return implode("\r\n", $lines) . "\r\n";
 }

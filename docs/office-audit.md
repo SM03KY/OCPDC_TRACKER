@@ -4,36 +4,13 @@ Phase B of `IMPLEMENTATION_PLAN_2.md`. The canonical office code decides three t
 which department encoder may edit a row, what a new reference code embeds, and how every report
 groups. It is derived from the free-text office name on the row, so a wrong derivation is silent.
 
-## What changed
+## Authoritative office directory
 
-`offices.php` used to declare 29 offices and two aliases that pointed two separate departments at a
-third:
+`offices.php` and the `offices` seed in `annual_investment_program_ledger.sql` follow the supplied
+29-office workbook. Its "Sheet Acronym" is the canonical code; the separate AIP reference-code
+acronyms are input aliases only.
 
-| typed | used to resolve to | now resolves to |
-| --- | --- | --- |
-| `cpd` | CPDO | CPD |
-| `ocpdc` | CPDO | OCPDC |
-| `cpdo` | CPDO | CPDO |
-
-CPD, OCPDC and OCPDO are three distinct departments in the owner's structure, so the two alias
-entries were deleted and each department was added to the list with its own code. A typed code now
-resolves to its own office, and the resolver refuses to answer at all when a spelling could belong
-to more than one office (a title shared by two offices no longer matches either of them).
-
-**The titles of the three added offices are provisional.** No FY 2026 workbook sheet, CSV export or
-fixture in this repository names them, so guessing an official title would just move the error. The
-code is appended to each title to keep it unambiguous; replace the title — never the code — once the
-official name is confirmed. This is the one part of Phase B that needs the owner's confirmation.
-
-| code | title used now | sector |
-| --- | --- | --- |
-| CPD | City Planning and Development (CPD) | General Public |
-| OCPDC | Office of the City Planning and Development Coordinator (OCPDC) | General Public |
-| OCPDO | Office of the City Planning and Development Officer (OCPDO) | General Public |
-
-## The 32-office list
-
-| code | title | sector |
+| sheet code | official office title | sector |
 | --- | --- | --- |
 | CMO | Office of the City Mayor | General Public |
 | OCVM.SP | Office of the City Vice-Mayor & Sangguniang Panlungsod | General Public |
@@ -41,9 +18,6 @@ official name is confirmed. This is the one part of Phase B that needs the owner
 | CAdmin | Office of the City Administrator | General Public |
 | OCHRMO | Office of the City Human Resources Management Officer | General Public |
 | CPDO | Office of the City Planning and Development Coordinator | General Public |
-| CPD | City Planning and Development (CPD) — provisional | General Public |
-| OCPDC | Office of the City Planning and Development Coordinator (OCPDC) — provisional | General Public |
-| OCPDO | Office of the City Planning and Development Officer (OCPDO) — provisional | General Public |
 | OCBO | Office of the City Budget Officer | General Public |
 | OCT | Office of the City Treasurer | General Public |
 | OAcct | Office of the City Accountant | General Public |
@@ -62,36 +36,42 @@ official name is confirmed. This is the one part of Phase B that needs the owner
 | OCAg | Office of the City Agriculturist | Economic |
 | OCTO | Office of the City Tourism Officer | Economic |
 | OCVET | Office of the City Veterinarian | Economic |
-| OCENRO | Office of the City Environment and Natural Resources Officer | Economic |
+| OCENRO | Office of the City Environmental and Natural Resources Officer | Economic |
 | OCE | Office of the City Engineer | Economic |
 | LCGH | Laoag City General Hospital | Social Services |
 | LCPMCC | Laoag City Public Market and Commercial Complex | Economic |
 | LCSH | Laoag City Slaughterhouse | Economic |
 
-## Workbook abbreviations (19)
+### AIP reference-code acronyms
 
-Every key is stored normalised (lower case, letters and digits only). An alias is a single hop to a
-canonical code: it may repeat a code's own spelling (`oacct` for `OAcct`) but never redirect one
-office's spelling to another office.
+Aliases are normalized to lower case letters/digits and resolve directly to the sheet code.
 
-| alias | office | alias | office | alias | office |
-| --- | --- | --- | --- | --- | --- |
-| ocm | CMO | ocmcsu | CMO | ocmcdo | CMO |
-| ocmdps | CMO | ocmabeu | CMO | ocvmosp | OCVM.SP |
-| obo | OCBO | oacct | OAcct | ocacct | OAcct |
-| ocv | OCVET | oicto | OCICTO | ocpdao | PDAO |
-| cenro | OCENRO | ceo | OCE | gso | OCGSO |
-| cgso | OCGSO | ogso | OCGSO | cto | OCTO |
-| oca | CAdmin | | | | |
+| reference acronym | sheet office |
+| --- | --- |
+| OCM | CMO |
+| OCVM/SPO, OCVM/OSP | OCVM.SP |
+| OCA | CAdmin |
+| OCAcct | OAcct |
+| CCR, OCCR | OCCR |
+| OCPDC | CPDO |
+| CPD | PopCom |
+| CPDAO | PDAO |
+| OCV | OCVET |
+
+`CPD` and `OCPDC` are not standalone sheet offices. `OCPDO` is not listed. Existing `OCPDC`
+database assignments are migrated to CPDO. Existing CPD/OCPDO ledger and user assignments are
+cleared rather than guessed; CPDO administrators can repair the resulting unassigned ledger rows.
+An old office row is retained but excluded from selectors only when an obligation request still
+references it.
 
 ## How a spelling resolves
 
 `aip_find_office()` tries, in order, and stops at the first step that answers:
 
 1. A blank input resolves to nothing.
-2. The whole input equals an office **code**, ignoring case (`ocbo`, `CPDO`, `OCPDC`).
-3. The normalised input is a workbook **alias** key (`ocm`, `gso`).
-4. The normalised input equals a normalised **code** (`ocm-csu` → `ocmcsu`).
+2. The whole input equals an office **code**, ignoring case (`ocbo`, `CPDO`).
+3. The normalised input is a listed AIP reference-code **alias** (`ocm`, `ocpdc`).
+4. The normalised input equals a normalised **code**.
 5. The normalised input equals a normalised **title**, but only if exactly one office owns that
    title — a title two offices share answers nothing.
 6. The input is a collaboration row (`A / B`, `A, B`, `A & B`, `A and B`): the first part that
@@ -117,24 +97,18 @@ office's spelling to another office.
 ## Running the audit
 
 ```
-/opt/lampp/bin/php tools/office_audit.php
+php tools/office_audit.php
 ```
 
 Read-only: it opens the database, prints the list, the alias table, every account, and every row
 whose stored code contradicts what its own free text derives, then exits 1 if it found any
-contradiction. Run it after any import and before publishing. Result at the time of writing:
-
-```
-32 canonical offices, 32 seeded rows, 19 aliases resolving correctly
-ledger rows: 0, obligation requests: 0, executive budget rows: 0
-Office identity is consistent: no stored code contradicts the canonical list.   (exit 0)
-```
+contradiction. Run it after any import and before publishing.
 
 ## What this phase does not fix
 
 - `executive_budget_entries` keeps free text and no office code, so the budget report can still
   treat two spellings of one office as two offices. Phase D adds the code column.
-- The `offices` table now holds 32 rows; a database migrated before this change still holds 29
-  until `php migrate.php` runs (`32 offices synchronised`).
-- The smoke suite is still red for the role-mapping reasons recorded in `docs/gate-triage.md`; it
-  is not evidence about office identity either way.
+- The `offices` table may retain a retired CPD/OCPDO row when an existing obligation request
+  references it. Such a row is deliberately hidden from the runtime office directory.
+- The HTTP smoke suite has unrelated role-mapping failures documented in `docs/gate-triage.md`.
+  The office-directory changes were verified by the PHP and JavaScript unit suites.

@@ -45,9 +45,26 @@ export const NAV_GROUPS = [
         ]
     },
     {
+        id: "budgetInbox",
+        label: "Budget Inbox",
+        icon: "fa-solid fa-inbox",
+        direct: true,
+        items: [
+            {
+                id: "budgetInbox",
+                label: "Budget Inbox",
+                icon: "fa-solid fa-inbox",
+                description: "Budget work items requiring attention",
+                view: "budgetInbox",
+                allOf: ["budget.augmentation.decide"]
+            }
+        ]
+    },
+    {
         id: "plans",
         label: "Plans & Registers",
         icon: "fa-solid fa-folder-tree",
+        directRoles: ["BUDGET_ADMIN", "ENCODER", "CPDC_ADMIN"],
         items: [
             {
                 id: "ledger",
@@ -56,18 +73,22 @@ export const NAV_GROUPS = [
                 description: "The city's Annual Investment Program",
                 view: "ledger",
                 allOf: ["view.ledger"]
-            },
+            }
+        ]
+    },
+    {
+        id: "objects",
+        label: "Expenditure Objects",
+        icon: "fa-solid fa-list-check",
+        directRoles: ["BUDGET_ADMIN", "ENCODER", "CPDC_ADMIN"],
+        items: [
             {
-                id: "obligation",
-                label: "Obligation Request",
-                icon: "fa-solid fa-book-open",
-                description: "Appropriation indexes and obligations",
-                view: "obligation",
-                allOf: ["view.obligations"],
-                // Shown to a reader who may not write into it, with the register saying so rather
-                // than the item being hidden: the figures are the point of the register.
-                writeCapability: "obligation.write",
-                readOnlyLabel: "Read-only"
+                id: "objectExpenditure",
+                label: "Object of Expenditure",
+                icon: "fa-solid fa-list-check",
+                description: "AIP-linked expenditure objects by fund category",
+                view: "objectExpenditure",
+                allOf: ["view.budget.objects"]
             }
         ]
     },
@@ -79,21 +100,10 @@ export const NAV_GROUPS = [
             {
                 id: "budget",
                 label: "Budget Dashboard",
-                // The monitoring officer reads PPA performance here rather than the budget, and the
-                // capability map gives it no budget access, so the label follows the role.
-                alternateLabels: { MONITORING: "Monitoring Dashboard" },
                 icon: "fa-solid fa-chart-line",
                 description: "Office budget entries and what they are linked to",
                 view: "role",
-                allOf: ["view.budget"],
-                roles: ["MONITORING"]
-            },
-            {
-                id: "approvals",
-                label: "Budget Queue",
-                icon: "fa-solid fa-stamp",
-                description: "Requests waiting for the budget officer",
-                allOf: ["view.approvals"]
+                allOf: ["view.budget"]
             },
             {
                 id: "reports",
@@ -170,7 +180,11 @@ export function navItemAllowed(item, capabilities, role) {
  */
 export function headerNavigation({ capabilities = {}, role = "" } = {}) {
     return NAV_GROUPS
-        .map(group => ({ ...group, items: group.items.filter(item => navItemAllowed(item, capabilities, role)) }))
+        .map(group => ({
+            ...group,
+            direct: !!group.direct || (Array.isArray(group.directRoles) && group.directRoles.includes(String(role || ""))),
+            items: group.items.filter(item => navItemAllowed(item, capabilities, role))
+        }))
         .filter(group => group.items.length > 0);
 }
 

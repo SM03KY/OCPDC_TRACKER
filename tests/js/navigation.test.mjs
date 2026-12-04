@@ -31,10 +31,10 @@ import {
  * written as the list it holds rather than as thirty booleans that drift.
  */
 const ALL_CAPABILITIES = [
-  "view.ledger", "view.audit", "view.budget", "view.ppa.budget", "view.obligations",
-  "view.analytics", "view.analytics.all", "view.users", "view.approvals",
+  "view.ledger", "view.audit", "view.budget", "view.budget.objects", "view.ppa.budget", "view.obligations",
+  "view.analytics", "view.analytics.all", "view.users", "view.approvals", "budget.augmentation.decide",
   "aip.create", "aip.edit", "aip.submit", "aip.review", "aip.delete", "aip.delete.entry",
-  "aip.remarks", "aip.plan", "aip.performance", "aip.duplicate.override", "review.comment",
+  "aip.remarks", "aip.plan", "aip.performance", "review.comment",
   "view.reports", "fiscal.select", "fiscal.manage",
   "budget.write", "budget.delete.bulk", "obligation.write",
   "obligation.request.create", "obligation.request.decide", "obligation.request.delete",
@@ -50,27 +50,25 @@ const ROLE_CAPABILITIES = {
   // Accounts and the audit trail, and nothing else.
   IT_ADMIN: grants(["view.users", "manage.users", "view.audit"]),
   CPDC_ADMIN: grants([
-    "view.ledger", "view.budget", "view.ppa.budget", "view.obligations", "view.analytics",
+    "view.ledger", "view.budget", "view.budget.objects", "view.ppa.budget", "view.obligations", "view.analytics",
     "view.analytics.all", "view.approvals", "aip.create", "aip.edit", "aip.submit", "aip.review",
     "aip.delete", "aip.delete.entry", "aip.remarks", "aip.plan", "review.comment", "view.reports",
     "fiscal.select", "fiscal.manage", "budget.write", "obligation.write", "obligation.request.create",
-    "obligation.request.decide", "approval.decide", "import.aip", "import.budget", "import.monitoring",
-    "aip.duplicate.override"
+    "approval.decide", "import.aip", "import.budget", "import.monitoring",
   ]),
   BUDGET_ADMIN: grants([
-    "view.ledger", "view.budget", "view.ppa.budget", "view.obligations", "view.analytics",
+    "view.ledger", "view.budget", "view.budget.objects", "view.ppa.budget", "view.obligations", "view.analytics",
     "view.analytics.all", "view.approvals", "aip.plan", "view.reports", "fiscal.select",
     "budget.write", "budget.delete.bulk", "obligation.write", "obligation.request.create",
-    "obligation.request.decide", "approval.decide", "import.budget"
+    "budget.augmentation.decide", "approval.decide", "import.budget"
   ]),
   MONITORING: grants([
     "view.ledger", "view.audit", "view.ppa.budget", "view.obligations", "view.analytics",
     "view.analytics.all", "aip.performance", "view.reports", "fiscal.select", "import.monitoring"
   ]),
   ENCODER: grants([
-    "view.ledger", "view.obligations", "view.analytics", "view.approvals", "aip.create",
-    "aip.edit", "aip.submit", "fiscal.select", "obligation.write", "obligation.request.create",
-    "obligation.request.delete", "approval.submit"
+    "view.ledger", "view.budget.objects", "view.obligations", "view.analytics", "view.approvals", "aip.create",
+    "aip.edit", "aip.submit", "fiscal.select", "obligation.request.create", "approval.submit"
   ])
 };
 
@@ -85,10 +83,11 @@ test("the administrator is offered accounts and the audit trail, and no program 
 
 test("the planning administrator is offered the program it maintains", () => {
   const navigation = sections("CPDC_ADMIN");
-  assert.deepEqual(navigation.map(group => group.id), ["review", "plans", "finance", "management"]);
+  assert.deepEqual(navigation.map(group => group.id), ["review", "plans", "objects", "finance", "management"]);
   assert.deepEqual(navigation.map(itemsOf), [
     ["reviewInbox"],
     ["ledger", "obligation"],
+    ["objectExpenditure"],
     ["budget", "approvals", "reports", "analytics"],
     ["import"]
   ]);
@@ -97,9 +96,10 @@ test("the planning administrator is offered the program it maintains", () => {
 test("a section that offers an account nothing is not rendered at all", () => {
   // Audit access is limited to Monitoring and IT_ADMIN, so an encoder has no Management section.
   const encoder = sections("ENCODER");
-  assert.deepEqual(encoder.map(group => group.id), ["plans", "finance"]);
+  assert.deepEqual(encoder.map(group => group.id), ["plans", "objects", "finance"]);
   assert.deepEqual(itemsOf(encoder[0]), ["ledger", "obligation"]);
-  assert.deepEqual(itemsOf(encoder[1]), ["approvals", "analytics"]);
+  assert.deepEqual(itemsOf(encoder[1]), ["objectExpenditure"]);
+  assert.deepEqual(itemsOf(encoder[2]), ["approvals", "analytics"]);
 
   const registerOnly = headerNavigation({ capabilities: { "view.ledger": true }, role: "ENCODER" });
   assert.deepEqual(registerOnly.map(group => group.id), ["plans"]);
@@ -108,9 +108,10 @@ test("a section that offers an account nothing is not rendered at all", () => {
 
 test("an item is offered only to the capability that unlocks it", () => {
   const encoder = sections("ENCODER");
-  assert.deepEqual(encoder.map(group => group.id), ["plans", "finance"]);
+  assert.deepEqual(encoder.map(group => group.id), ["plans", "objects", "finance"]);
   assert.deepEqual(itemsOf(encoder[0]), ["ledger", "obligation"]);
-  assert.deepEqual(itemsOf(encoder[1]), ["approvals", "analytics"]);
+  assert.deepEqual(itemsOf(encoder[1]), ["objectExpenditure"]);
+  assert.deepEqual(itemsOf(encoder[2]), ["approvals", "analytics"]);
 });
 
 test("a role reaches a view its capabilities do not name", () => {
@@ -124,17 +125,41 @@ test("a role reaches a view its capabilities do not name", () => {
   const budget = navItem("budget");
   assert.equal(navLabel(budget, "MONITORING"), "Monitoring Dashboard");
   assert.equal(navLabel(budget, "IT_ADMIN"), "Budget Dashboard");
+  assert.equal(navItem("obligation").alternateLabels, undefined);
+  assert.equal(navItem("objectExpenditure").label, "Object of Expenditure");
+  assert.equal(navGroupOf("objectExpenditure").id, "objects");
+  assert.ok(sections("ENCODER").find(group => group.id === "plans").items.some(item => item.id === "obligation"));
 });
 
 test("the approver is offered the budget it maintains and the queue it decides", () => {
   const approver = sections("BUDGET_ADMIN");
   const finance = approver.find(group => group.id === "finance");
   assert.deepEqual(itemsOf(finance), ["budget", "approvals", "reports", "analytics"]);
-  assert.deepEqual(approver.map(group => group.id), ["plans", "finance", "management"]);
-  assert.deepEqual(itemsOf(approver[2]), ["import"]);
+  assert.deepEqual(approver.map(group => group.id), ["budgetInbox", "plans", "objects", "finance", "management"]);
+  assert.deepEqual(itemsOf(approver[0]), ["budgetInbox"]);
+  assert.deepEqual(itemsOf(approver[4]), ["import"]);
+  assert.equal(approver.find(group => group.id === "plans").direct, true);
+  assert.equal(approver.find(group => group.id === "objects").direct, true);
 });
 
-test("CPDC receives the review inbox and ObR approval queue", () => {
+test("direct program links are shown to program administrators and Encoders", () => {
+  const cpdc = sections("CPDC_ADMIN");
+  assert.equal(cpdc.find(group => group.id === "plans").direct, true);
+  assert.equal(cpdc.find(group => group.id === "objects").direct, true);
+
+  const encoder = sections("ENCODER");
+  assert.equal(encoder.find(group => group.id === "plans").direct, true);
+  assert.equal(encoder.find(group => group.id === "objects").direct, true);
+});
+
+test("the Budget Inbox is only offered to Budget Admin", () => {
+  assert.ok(sections("BUDGET_ADMIN").some(group => itemsOf(group).includes("budgetInbox")));
+  for (const role of ["CPDC_ADMIN", "ENCODER", "IT_ADMIN", "MONITORING"]) {
+    assert.ok(!sections(role).some(group => itemsOf(group).includes("budgetInbox")));
+  }
+});
+
+test("CPDC receives the review inbox and ObR request list", () => {
   const cpdc = sections("CPDC_ADMIN");
   assert.ok(cpdc.find(group => group.id === "review").items.some(item => item.id === "reviewInbox"));
   assert.ok(cpdc.find(group => group.id === "finance").items.some(item => item.id === "approvals"));
@@ -154,7 +179,7 @@ test("an account holding nothing is offered nothing", () => {
 test("every item is labelled, grouped once, and either switches a view or opens a dialog", () => {
   // `view` is what the header marks as the section on screen; an item without one opens a dialog
   // and never marks the header as being "in" it. A view must be one the shell really switches.
-  const views = ["review", "ledger", "obligation", "role", "reports", "analytics"];
+  const views = ["review", "budgetInbox", "ledger", "obligation", "objectExpenditure", "role", "reports", "analytics"];
   for (const item of navItems()) {
     assert.ok(item.label, item.id + " has no label");
     assert.ok(item.icon, item.id + " has no icon");
@@ -208,5 +233,5 @@ test("an item declared in the catalogue is one the markup carries a control for"
   const declared = [...html.matchAll(/data-nav-item="([A-Za-z]+)"/g)].map(match => match[1]);
   assert.deepEqual([...declared].sort(), navItems().map(item => item.id).sort());
   assert.equal(new Set(declared).size, declared.length, "two controls claim the same nav item");
-  assert.equal(NAV_GROUPS.length, 4);
+  assert.equal(NAV_GROUPS.length, 5);
 });

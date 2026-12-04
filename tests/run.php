@@ -168,6 +168,8 @@ $tests['validation rejects an unknown funding source'] = function (): void {
 };
 
 $tests['AIP workbook funding sources are preserved and validated'] = function (): void {
+    check(aip_valid_funding_source('Budget Augmentation'), 'Budget Augmentation is an accepted funding category');
+    check_same('Budget Augmentation', import_aip_funding_source('Budget Augmentation'), 'the workbook source remains categorized as augmentation');
     $source = import_aip_funding_source('GF / 20% DF / other sources');
     check_same('AIP: GF / 20% DF / other sources', $source, 'a combined workbook source is preserved');
     check(aip_valid_funding_source($source), 'a preserved workbook source is valid');
@@ -220,6 +222,11 @@ $tests['validator accepts a well-formed CPDO register'] = function (): void {
         'obligations' => [['date' => '2026-04-01', 'obreNumber' => 'OBRE-1', 'description' => 'Purchase', 'amount' => 50.0]],
     ]]];
     check(valid_cpdo_register($register, valid_entry()), 'a valid register is accepted');
+    $withSourceReference = $register;
+    $withSourceReference['indexes'][0]['cpdoExcelReference'] = 'CPDO FY2027 · Row 18';
+    check(valid_cpdo_register($withSourceReference, valid_entry()), 'a CPDO Excel row reference is accepted');
+    $withSourceReference['indexes'][0]['cpdoExcelReference'] = str_repeat('x', 161);
+    check(!valid_cpdo_register($withSourceReference, valid_entry()), 'an oversized CPDO Excel reference is refused');
     $overObligated = $register;
     $overObligated['indexes'][0]['obligations'][0]['amount'] = 200.0;
     check(!valid_cpdo_register($overObligated, valid_entry()), 'obligations beyond the adjusted appropriation are refused');
@@ -465,6 +472,8 @@ $tests['office expenditure workbook rows require an FY 2026 schedule and infer c
     check_same('OCVM.SP', import_budget_office_code('Sanggunian Panlungsod Office'), 'the legislative office label maps to its canonical code');
     check_same('OCVET', import_budget_office_code('VET'), 'the veterinarian workbook abbreviation maps to its canonical code');
     check_same('LCPMCC', import_budget_office_code('MARKET'), 'the market workbook abbreviation maps to its canonical code');
+    check_same('OCENRO', import_budget_office_code('CENRO'), 'the environmental office workbook abbreviation maps to its canonical code');
+    check_same('OCE', import_budget_office_code('CEO'), 'the engineering office workbook abbreviation maps to its canonical code');
     check_same('OCHRMO', import_budget_office_code('CHRMO'), 'the HR office workbook abbreviation maps to its canonical code');
     check_same(null, import_budget_office_code('Cemetery'), 'an unlisted office is not guessed');
     $sheet = import_budget_office_sheet_rows('Engineer', [
@@ -496,13 +505,20 @@ $tests['office appropriation imports are independent of AIP links'] = function (
     check_same(500.0, $preview['totals']['ps'], 'the amount is included in its inferred category');
 
     $cemeteryOffice = str_replace('Office of the City Engineer', 'Cemetery', $header . $row);
-    $unassigned = import_validate('budget', $cemeteryOffice);
-    check_same('office', $unassigned['rows'][0]['action'], 'an unresolved office remains an office-level appropriation');
-    check_same(0, $unassigned['summary']['skip'], 'the unresolved office is not skipped');
-    check_same(1, $unassigned['summary']['office'], 'the unresolved office is counted as ready to import');
-    check_same(500.0, $unassigned['totals']['ps'], 'the unresolved office amount remains in the preview totals');
-    check(str_contains(implode(' ', $unassigned['rows'][0]['warnings']), 'Unassigned office'), 'the preview explains that the line will be imported under Unassigned office');
-    check_same('Unassigned office', import_budget_office_name('Cemetery'), 'the unknown source office is mapped to the unassigned budget office');
+    $unknownOffice = import_validate('budget', $cemeteryOffice);
+    check_same('office', $unknownOffice['rows'][0]['action'], 'an unknown office remains an office-level appropriation');
+    check_same(0, $unknownOffice['summary']['skip'], 'the unknown office is not skipped');
+    check_same(1, $unknownOffice['summary']['office'], 'the unknown office is counted as ready to import');
+    check_same(500.0, $unknownOffice['totals']['ps'], 'the unknown office amount remains in the preview totals');
+    check(str_contains(implode(' ', $unknownOffice['rows'][0]['warnings']), 'created automatically'), 'the preview explains that the office will be created');
+    check_same('Cemetery', $unknownOffice['rows'][0]['newOfficeName'], 'standalone office-budget imports propose the source office');
+    check_same('Cemetery', import_budget_office_name('Cemetery'), 'the unknown office name is preserved for creation');
+    $similarOffice = str_replace('Office of the City Engineer', 'Office of City', $header . $row);
+    $similarPreview = import_validate('budget', $similarOffice);
+    check_same(0, $similarPreview['summary']['error'], 'an unlisted office resembling a listed office is still ready to import');
+    check_same('Office of City', $similarPreview['rows'][0]['newOfficeName'], 'the unlisted office name is queued for creation');
+    $oversizedOffice = str_replace('Cemetery', str_repeat('X', 161), $cemeteryOffice);
+    check_same(1, import_validate('budget', $oversizedOffice)['summary']['error'], 'an office name too long for the directory is rejected before commit');
 };
 
 $tests['FY2026 GAD and development schedules use only proposal rows and totals'] = function (): void {
@@ -558,6 +574,13 @@ $tests['executive object rows match one posted AIP by exact title and office or 
     check_same(0, $matched['summary']['error'], 'the valid exact match is not an error');
     check_same(500.0, $matched['totals']['co'], 'the matched appropriation appears in preview totals');
 
+    $explicitReferenceRow = ",Different workbook description,,0,0,0,0,,Schedule,14,register,Office of the City Engineer,Different workbook description,5-04-04-010,Capital Outlay,500,CPDO FY2026";
+    $explicitReferenceRow = "2026-ENG-1" . substr($explicitReferenceRow, strpos($explicitReferenceRow, ','));
+    $explicitMatch = import_validate('budget', $header . $explicitReferenceRow . "\n", [], [], false, false, [$entry]);
+    check_same('register', $explicitMatch['rows'][0]['action'], 'a supplied AIP reference matches despite a changed project description in the workbook');
+    check_same('2026-ENG-1', $explicitMatch['rows'][0]['aipRefCode'], 'the CPDO AIP reference is retained in the import preview');
+    check_same(0, $explicitMatch['summary']['error'], 'the CPDO AIP reference row has no validation errors');
+
     $wrongOffice = $entry;
     $wrongOffice['officeCode'] = office_code_for_department('Office of the City Mayor');
     $unmatched = import_validate('budget', $header . $row, [], [], false, false, [$wrongOffice]);
@@ -591,6 +614,17 @@ $tests['CPDO imported index source metadata is validated and idempotent by sourc
     check(!valid_cpdo_register(['indexes' => [$index]], $entry), 'oversized source markers are refused');
 };
 
+$tests['CPDO Excel workbook rows and expenditure categories normalize for import'] = function (): void {
+    check_same(
+        ['Office', '', 'Bridge', '', '500'],
+        import_xlsx_row_values(['_sourceRow' => '18', 'A' => 'Office', 'C' => 'Bridge', 'E' => '500']),
+        'sparse Excel columns keep their positions and blank cells'
+    );
+    check_same('psAmount', import_budget_register_category('Personal Services'), 'PS category names normalize');
+    check_same('mooeAmount', import_budget_register_category('MOOE'), 'MOOE category names normalize');
+    check_same('coAmount', import_budget_register_category('Capital Outlay'), 'CO category names normalize');
+};
+
 $tests['import preview accepts a clean AIP file without writing'] = function (): void {
     $csv = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n"
         . "1000-001-1-1-01,Health station,City Health Officer,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
@@ -600,30 +634,28 @@ $tests['import preview accepts a clean AIP file without writing'] = function ():
     check_same(0, $preview['summary']['error'], 'no errors');
     check_same(2, $preview['rows'][0]['line'], 'the first data row is reported as line 2');
     check_same(600.0, $preview['totals']['total'], 'amounts are totalled');
-    check_same(hash('sha256', $csv . "\0duplicateMode:skip"), $preview['hash'], 'the preview hash covers the file and the duplicate policy');
-    check_same('skip', $preview['duplicateMode'], 'the default duplicate policy is skip');
+    check_same(hash('sha256', $csv), $preview['hash'], 'the preview hash covers the normalized file');
     check_same($csv, $preview['normalizedCsv'], 'the preview returns the exact CSV that its hash covers');
 };
 
-$tests['import preview rejects an unrecognized implementing office'] = function (): void {
+$tests['import preview creates an unlisted implementing office'] = function (): void {
     $csv = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n"
-        . "1000-001-1-1-01,Health station,Office of City Health,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
+        . "1000-001-1-1-01,Health station,Barangay Emergency Response Unit,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
     $preview = import_validate('aip', $csv);
-    check_same(1, $preview['summary']['error'], 'the row cannot be committed with an unrecognized office');
-    check(str_contains($preview['rows'][0]['errors'][0], 'official office list'), 'the row explains how to fix its office');
+    check_same(0, $preview['summary']['error'], 'an unknown office does not block the import');
+    check_same('Barangay Emergency Response Unit', $preview['rows'][0]['newOfficeName'], 'the source office name is retained for creation');
+    check(str_starts_with($preview['rows'][0]['newOfficeCode'], 'IMP'), 'the proposed office has a stable import code');
+    check_same(20, strlen($preview['rows'][0]['newOfficeCode']), 'the proposed office code fits the database limit');
 };
 
-$tests['the planning office can retain an unrecognized office for later assignment'] = function (): void {
-    $header = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n";
-    $row = "1000-001-1-1-01,Community safety,PNP-Laoag City,2026-01-01,2026-12-31,One activity,General Fund,100,200,0,300,0,0\n";
-    $newEntry = import_validate('aip', $header . $row, [], [], true);
-    check_same(0, $newEntry['summary']['error'], 'the planning administrator may import an office not in the canonical list');
-    check_same(1, $newEntry['summary']['warn'], 'the unresolved office is surfaced as a warning');
-    check(str_contains($newEntry['rows'][0]['warnings'][0], 'without an office assignment'), 'the warning explains the office must be assigned');
-
-    $existingEntry = import_validate('aip', $header . $row, ['1000-001-1-1-01'], [], true);
-    check_same(0, $existingEntry['summary']['error'], 'an existing code is not an error');
-    check_same(1, $existingEntry['summary']['duplicate'], 'an existing code is a duplicate instead');
+$tests['import preview creates an unlisted office even when it resembles a listed office'] = function (): void {
+    $csv = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n"
+        . "1000-001-1-1-01,Health station,Office of City,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
+    $preview = import_validate('aip', $csv);
+    check_same(0, $preview['summary']['error'], 'an unlisted office does not block the import');
+    check_same(false, $preview['rows'][0]['officeCorrectionRequired'], 'an unlisted similar office needs no manual correction');
+    check_same('Office of City', $preview['rows'][0]['newOfficeName'], 'the unlisted office is queued for creation');
+    check(str_starts_with($preview['rows'][0]['newOfficeCode'], 'IMP'), 'the unlisted office receives a generated code');
 };
 
 $tests['an authorized import can explicitly mark new AIPs as previously approved'] = function (): void {
@@ -656,48 +688,98 @@ $tests['import preview rejects a missing required column'] = function (): void {
     check_validation_error(fn() => import_validate('aip', $csv), 'missing required columns', 'a short header is refused');
 };
 
-$tests['a duplicate reference code is a skip, never an error'] = function (): void {
+$tests['a duplicate reference code is an error and can be corrected inline'] = function (): void {
     $header = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n";
     $row = "1000-001-1-1-01,Health station,City Health Officer,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
     $preview = import_validate('aip', $header . $row . $row);
-    check_same(0, $preview['summary']['error'], 'the file can still be committed');
+    check_same(1, $preview['summary']['error'], 'the file cannot be committed while a duplicate remains');
     check_same(1, $preview['summary']['duplicate'], 'the duplicate is counted on its own');
-    check_same(1, $preview['summary']['skip'], 'the duplicate is counted as skipped');
-    check_same('skip', $preview['rows'][1]['action'], 'the repeated row is skipped');
+    check_same(0, $preview['summary']['skip'], 'the duplicate is not treated as a skip');
+    check_same('error', $preview['rows'][1]['status'], 'the repeated row is an error');
     check_same(1, $preview['summary']['ok'], 'the first occurrence still imports');
-    check(str_contains(implode(' ', $preview['rows'][1]['warnings']), 'will be skipped'), 'the row says what will happen to it');
+    check(str_contains(implode(' ', $preview['rows'][1]['errors']), 'Duplicate AIP reference code'), 'the duplicate reason is shown as an error');
     $corrected = import_validate('aip', $header . $row . str_replace('1000-001-1-1-01', '1000-001-1-1-02', $row));
     check_same(0, $corrected['summary']['duplicate'], 'editing the duplicate code makes the row ready');
 };
 
-$tests['a reference code already in the year is a duplicate, and duplicates are skipped'] = function (): void {
+$tests['same-program rows with dotted reference suffixes stay separate'] = function (): void {
+    $header = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n";
+    $csv = $header
+        . "3000-2-03-39.1,Provision of support services to students,City Health Officer,2026-01-01,2026-12-31,Dropout incidence decreased,General Fund,100,0,0,0,0,0\n"
+        . "3000-2-03-39.2,,,2026-01-01,2026-12-31,Dropout incidence decreased,General Fund,250,0,0,0,0,0\n";
+    $preview = import_validate('aip', $csv);
+    check_same(2, $preview['summary']['rows'], 'both source rows remain separate');
+    check_same(0, $preview['summary']['error'], 'different dotted codes are not treated as duplicates');
+    check_same('3000-2-03-39.1', $preview['rows'][0]['aipRefCode'], 'the first dotted code is preserved');
+    check_same('3000-2-03-39.2', $preview['rows'][1]['aipRefCode'], 'the second dotted code is preserved');
+    check_same(350.0, $preview['totals']['ps'], 'both amounts remain in the preview total');
+    $importedRows = import_csv_rows($preview['normalizedCsv']);
+    check_same('Provision of support services to students', $importedRows[2][1], 'the blank program is filled from the previous row');
+    check_same('City Health Officer', $importedRows[2][2], 'the blank office is filled from the previous row');
+    check_same('100', $importedRows[1][7], 'the first row keeps its own amount');
+    check_same('250', $importedRows[2][7], 'the second row keeps its own amount');
+
+    $codes = ['3000-2-03-39.1', '3000-2-03-39.2'];
+    $storedEntries = [
+        'posted-1' => [
+            'id' => 'posted-1',
+            'aipRefCode' => $codes[0],
+            'ppaDescription' => 'Provision of support services to students',
+            'officeDepartment' => 'City Health Officer',
+            'status' => 'POSTED',
+        ],
+        'posted-2' => [
+            'id' => 'posted-2',
+            'aipRefCode' => $codes[1],
+            'ppaDescription' => '',
+            'officeDepartment' => '',
+            'status' => 'POSTED',
+        ],
+    ];
+    $repair = import_validate('aip', $csv, $codes, $codes, false, false, $storedEntries);
+    check_same(0, $repair['summary']['error'], 'the source file can repair its existing blank row');
+    check_same(1, $repair['summary']['update'], 'only the row with blank fields is marked for repair');
+    check_same(1, $repair['summary']['skip'], 'the already-complete dotted-code row remains unchanged');
+    check_same(['ppaDescription', 'officeDepartment'], $repair['rows'][1]['repairOnlyFields'], 'repair is limited to blank program and office fields');
+};
+
+$tests['a reference code already in the year is a blocking duplicate error'] = function (): void {
     $csv = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n"
         . "1000-001-1-1-01,Health station,City Health Officer,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
     $preview = import_validate('aip', $csv, ['1000-001-1-1-01']);
     check_same(0, $preview['summary']['update'], 'an import never overwrites an existing AIP');
     check_same(1, $preview['summary']['duplicate'], 'the existing code is counted as a duplicate');
-    check_same('skip', $preview['rows'][0]['action'], 'the row is skipped');
-    check_same(0, $preview['summary']['error'], 'a duplicate never blocks the file');
+    check_same('error', $preview['rows'][0]['status'], 'the duplicate is shown as an error');
+    check_same(1, $preview['summary']['error'], 'a duplicate blocks the file');
 };
 
-$tests['only skip is an accepted duplicate mode, and the mode is part of the preview hash'] = function (): void {
+$tests['a CPDC administrator can reassign an imported provisional office'] = function (): void {
+    $old = ['officeDepartment' => 'Imported Department', 'status' => 'DRAFT'];
+    $new = ['officeDepartment' => 'Office of the City Health Officer', 'status' => 'DRAFT'];
+    assert_entry_change_allowed(office_user('CPDC_ADMIN'), $old, $new, 'IMP012345678901234500', 'OCHO');
+    check_validation_error(
+        fn() => assert_entry_change_allowed(office_user('ENCODER'), $old, $new, 'IMP012345678901234500', 'OCHO'),
+        'cannot be reassigned',
+        'an encoder cannot reassign an imported office'
+    );
+};
+
+$tests['office directory includes persisted dynamic offices'] = function (): void {
+    aip_set_runtime_offices([['code' => 'ZZTEST', 'name' => 'Office Created in Test', 'sector' => '']]);
+    check_same('ZZTEST', office_code_for_department('Office Created in Test'), 'dynamic offices participate in name resolution');
+    check_same('Office Created in Test', aip_office_name('ZZTEST'), 'dynamic office titles are available to callers');
+    aip_set_runtime_offices([]);
+};
+
+$tests['duplicate handling is fixed to errors, without a configurable policy'] = function (): void {
     $csv = "AIP Ref Code,Programs Projects and Activities,Implementing Office,Start Date,Completion Date,Expected Outputs,Funding Source,PS,MOOE,FE,CO,CC Adaptation,CC Mitigation\n"
         . "1000-001-1-1-01,Health station,City Health Officer,2026-01-01,2026-12-31,One station,General Fund,100,200,0,300,100,0\n";
-    $preview = import_validate('aip', $csv, [], [], false, false, [], 'skip');
-    check_validation_error(fn() => import_validate('aip', $csv, [], [], false, false, [], 'overwrite'), 'not available', 'an unbuilt duplicate mode is refused');
-    check($preview['hash'] !== hash('sha256', $csv), 'the mode is covered by the hash');
-};
-
-$tests['choosing a duplicate mode is a planning-office capability'] = function (): void {
-    check(aip_role_allows(office_user('CPDC_ADMIN'), 'aip.duplicate.override'), 'the planning administrator chooses the duplicate policy');
-    foreach (['BUDGET_ADMIN', 'MONITORING', 'ENCODER', 'IT_ADMIN'] as $role) {
-        check(!aip_role_allows(office_user($role), 'aip.duplicate.override'), $role . ' cannot choose a duplicate policy');
-    }
+    $removedPolicyKey = 'duplicate' . 'Mode';
     $api = (string)file_get_contents(__DIR__ . '/../api.php');
-    check(str_contains($api, "aip_require(\$user, 'aip.duplicate.override'"), 'the API gates the choice on the capability');
-    check(str_contains($api, '$duplicateMode !== \'skip\''), 'the API refuses a mode that is not built');
+    check(!str_contains($api, $removedPolicyKey), 'the API does not accept a duplicate policy');
     $store = (string)file_get_contents(__DIR__ . '/../ledger_store.php');
-    check(str_contains($store, "duplicateMode:" ), 'the commit hash covers the chosen mode');
+    check(!str_contains($store, $removedPolicyKey), 'the commit handler has no skip policy');
+    check_same(hash('sha256', $csv), import_validate('aip', $csv)['hash'], 'the file hash no longer depends on a duplicate policy');
 };
 
 $tests['budget preview requires a posted AIP and a real funding source'] = function (): void {
@@ -762,6 +844,13 @@ $tests['analytics ignores anything that is not posted'] = function (): void {
     check_same([], $report['rows'], 'nothing is flagged');
 };
 
+$tests['analytics includes posted PPAs even when they are not flagged'] = function (): void {
+    $report = analytics_report([posted_entry(1000.0, [0.0, 0.0, 0.0, 0.0])]);
+    check_same(1, count($report['rows']), 'the posted PPA appears in the analytics table');
+    check_same([], $report['rows'][0]['kinds'], 'the PPA has no exception flags');
+    check_same(0, $report['kpis']['flagged'], 'the flagged KPI counts only PPAs with exceptions');
+};
+
 $tests['analytics flags over-obligation'] = function (): void {
     $entry = posted_entry(1000.0, [1000.0, 0.0, 0.0, 0.0]);
     set_obligated($entry, 1500.0);
@@ -793,10 +882,31 @@ $tests['analytics flags a financial and physical gap'] = function (): void {
     check_same(10.0, $report['rows'][0]['progress'], 'physical progress is computed');
 };
 
+$tests['analytics links OoE obligations by unique office AIP reference and uses appropriation utilization'] = function (): void {
+    $entry = entry_with_office(posted_entry(1000.0, [500.0, 0.0, 0.0, 0.0]), 'CPDO');
+    $entry['aipRefCode'] = 'AIP-2026-01';
+    set_obligated($entry, 20.0);
+    $linkedKey = analytics_aip_reference_key('cpdo', ' AIP-2026-01 ');
+    $report = analytics_report([$entry], null, [$linkedKey => 100.0]);
+    check_same(100.0, $report['rows'][0]['obligated'], 'a matching OoE reference supplies the PPA obligation');
+    check_same(10.0, $report['rows'][0]['utilization'], 'utilization is linked obligations divided by appropriation');
+    check_same(10.0, $report['kpis']['utilization'], 'the KPI uses total appropriation as its denominator');
+
+    $unmatched = analytics_report([$entry], null, [
+        analytics_aip_reference_key('OCA', 'AIP-2026-01') => 100.0,
+    ]);
+    check_same(20.0, $unmatched['rows'][0]['obligated'], 'an OoE reference from another office is not linked');
+
+    $duplicate = $entry;
+    $duplicate['id'] = 'duplicate';
+    $ambiguous = analytics_report([$entry, $duplicate], null, [$linkedKey => 100.0]);
+    check_same(20.0, $ambiguous['rows'][0]['obligated'], 'an ambiguous AIP reference is not assigned to a PPA');
+};
+
 $tests['analytics reports an empty rate as null, not zero'] = function (): void {
     $entry = posted_entry(1000.0, [0.0, 0.0, 0.0, 0.0]);
     $report = analytics_report([$entry]);
-    check_same(null, $report['kpis']['utilization'], 'no released funds means no utilization rate');
+    check_same(0.0, $report['kpis']['utilization'], 'zero obligations against a positive appropriation means zero utilization');
     check_same(null, $report['kpis']['progress'], 'no target means no progress rate');
 };
 
@@ -876,6 +986,15 @@ $tests['the browser receives the whole capability map'] = function (): void {
     check_same(false, aip_client_capabilities(office_user('MONITORING'))['manage.users'], 'monitoring cannot manage accounts');
 };
 
+$tests['only Budget Admin decides budget augmentation proposals'] = function (): void {
+    check(aip_role_allows(office_user('CPDC_ADMIN'), 'budget.write'), 'CPDC Admin can submit augmentation proposals');
+    check(aip_role_allows(office_user('BUDGET_ADMIN'), 'budget.write'), 'Budget Admin can submit augmentation proposals');
+    check(aip_role_allows(office_user('BUDGET_ADMIN'), 'budget.augmentation.decide'), 'Budget Admin can decide proposals');
+    foreach (['CPDC_ADMIN', 'ENCODER', 'IT_ADMIN'] as $role) {
+        check(!aip_role_allows(office_user($role), 'budget.augmentation.decide'), $role . ' cannot decide budget augmentation proposals');
+    }
+};
+
 $tests['IT administration holds accounts and the audit trail and nothing else'] = function (): void {
     $it = office_user('IT_ADMIN');
     $held = [];
@@ -887,7 +1006,7 @@ $tests['IT administration holds accounts and the audit trail and nothing else'] 
     sort($held);
     check_same(['manage.users', 'view.audit', 'view.users'], $held, 'the administrator holds exactly accounts and the audit trail');
     // Every row a program role holds, named here so removing one from IT cannot be undone silently.
-    foreach (['view.ledger', 'view.budget', 'view.ppa.budget', 'view.obligations', 'view.analytics', 'view.analytics.all', 'view.approvals', 'view.reports', 'aip.create', 'aip.edit', 'aip.submit', 'aip.review', 'aip.delete', 'aip.delete.entry', 'aip.remarks', 'aip.plan', 'aip.performance', 'review.comment', 'fiscal.select', 'fiscal.manage', 'budget.write', 'budget.delete.bulk', 'obligation.write', 'obligation.request.create', 'obligation.request.decide', 'obligation.request.delete', 'approval.submit', 'approval.decide', 'import.aip', 'import.budget', 'import.monitoring'] as $capability) {
+    foreach (['view.ledger', 'view.budget', 'view.budget.objects', 'view.ppa.budget', 'view.obligations', 'view.analytics', 'view.analytics.all', 'view.approvals', 'view.reports', 'aip.create', 'aip.edit', 'aip.submit', 'aip.review', 'aip.delete', 'aip.delete.entry', 'aip.remarks', 'aip.plan', 'aip.performance', 'review.comment', 'fiscal.select', 'fiscal.manage', 'budget.write', 'budget.delete.bulk', 'obligation.write', 'obligation.request.create', 'obligation.request.decide', 'obligation.request.delete', 'approval.submit', 'approval.decide', 'import.aip', 'import.budget', 'import.monitoring'] as $capability) {
         check(!aip_role_allows($it, $capability), 'IT does not hold ' . $capability);
     }
     check(aip_role_allows($it, 'view.audit'), 'IT reads the audit trail');
@@ -897,7 +1016,6 @@ $tests['IT administration holds accounts and the audit trail and nothing else'] 
     check(aip_role_allows(office_user('CPDC_ADMIN'), 'fiscal.manage'), 'CPDC opens, closes and carries a fiscal year');
     check(aip_role_allows(office_user('BUDGET_ADMIN'), 'budget.delete.bulk'), 'the budget office clears budget entries');
     check(!aip_role_allows(office_user('CPDC_ADMIN'), 'budget.delete.bulk'), 'clearing budget entries is not the planning office’s act');
-    check(!aip_role_allows($it, 'aip.duplicate.override'), 'IT does not choose how duplicates are handled');
     check(!aip_role_allows($it, 'reset.system'), 'the system reset is not a web capability at all');
 };
 
@@ -909,6 +1027,9 @@ $tests['the role matrix grants AIP authoring to encoders and CPDC, not IT'] = fu
     check(aip_role_allows(office_user('ENCODER', 'CPDO'), 'aip.edit'), 'an encoder may curate its assigned office');
     check(aip_role_allows(office_user('ENCODER', 'OCE'), 'aip.edit'), 'the same encoder role may be assigned to another office');
     check(aip_role_allows(office_user('CPDC_ADMIN'), 'aip.edit'), 'CPDC has city-wide planning access');
+    check(aip_role_allows(office_user('ENCODER', 'CPDO'), 'aip.physical.performance'), 'encoders may update physical performance');
+    check(!aip_role_allows(office_user('ENCODER', 'CPDO'), 'aip.performance'), 'encoders cannot update financial performance');
+    check(aip_can(office_user('MONITORING'), 'aip.physical.performance', ['officeCode' => 'CPDO']), 'monitoring retains city-wide physical performance access');
     foreach (['aip.create', 'aip.edit', 'aip.submit'] as $capability) {
         check(!aip_role_allows(office_user('IT_ADMIN'), $capability), 'IT does not author AIP entries (' . $capability . ')');
     }
@@ -917,13 +1038,12 @@ $tests['the role matrix grants AIP authoring to encoders and CPDC, not IT'] = fu
 $tests['review and oversight permissions follow the HTML role matrix'] = function (): void {
     check(aip_role_allows(office_user('CPDC_ADMIN'), 'aip.review'), 'CPDC reviews AIP submissions');
     check(!aip_role_allows(office_user('IT_ADMIN'), 'aip.review'), 'IT does not decide AIP submissions');
-    check(!aip_role_allows(office_user('BUDGET_ADMIN'), 'aip.review'), 'Budget Admin does not approve AIP submissions');
+    check(!aip_role_allows(office_user('BUDGET_ADMIN'), 'aip.review'), 'Budget Admin does not decide AIP submissions');
+    check(aip_role_allows(office_user('BUDGET_ADMIN'), 'aip.plan'), 'Budget Admin manages quarterly AIP plans');
+    check(!aip_role_allows(office_user('CPDC_ADMIN'), 'aip.plan'), 'CPDC approval does not grant quarterly planning access');
     check(!aip_role_allows(office_user('BUDGET_ADMIN'), 'review.comment'), 'Budget Admin does not act in the AIP review thread');
-    foreach (['CPDC_ADMIN', 'BUDGET_ADMIN'] as $role) {
-        check(aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' reviews ObR requests');
-    }
-    foreach (['MONITORING', 'ENCODER'] as $role) {
-        check(!aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' cannot approve ObR requests');
+    foreach (['CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING', 'ENCODER'] as $role) {
+        check(!aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' cannot manually decide ObR requests');
     }
     check(aip_role_allows(office_user('MONITORING'), 'view.audit'), 'Monitoring has audit oversight');
     check(aip_role_allows(office_user('IT_ADMIN'), 'view.audit'), 'IT has audit oversight');
@@ -1009,32 +1129,29 @@ $tests['individual and bulk deletion follow separate permissions'] = function ()
     check(str_contains($store, "aip_require(\$user, 'aip.delete.entry'"), 'the store independently enforces individual AIP delete access');
 };
 
-$tests['encoders submit obligation work for independent approval'] = function (): void {
+$tests['encoders can read their office budget objects without budget write access'] = function (): void {
     check(aip_role_allows(office_user('BUDGET_ADMIN'), 'approval.decide'), 'the budget administrator decides queued work');
     check(aip_role_allows(office_user('ENCODER', 'OCHO'), 'approval.submit'), 'an encoder raises requests');
     check(aip_role_allows(office_user('ENCODER', 'OCE'), 'approval.submit'), 'the encoder role works for another assigned office');
     check(!aip_role_allows(office_user('ENCODER', 'OCHO'), 'approval.decide'), 'an encoder cannot approve its own request');
-    check(aip_role_allows(office_user('ENCODER', 'OCHO'), 'obligation.write'), 'encoders can submit obligation requests');
+    check(aip_role_allows(office_user('ENCODER', 'OCHO'), 'view.budget.objects'), 'an encoder can view budget objects');
+    check(!aip_role_allows(office_user('ENCODER', 'OCHO'), 'view.budget'), 'an encoder cannot view the budget dashboard');
+    check(!aip_role_allows(office_user('ENCODER', 'OCHO'), 'budget.write'), 'an encoder cannot edit budget objects');
+    check(!aip_role_allows(office_user('ENCODER', 'OCHO'), 'obligation.write'), 'an encoder cannot edit expenditure registers');
 };
 
-$tests['standalone ObR requests follow the role permission matrix'] = function (): void {
-    foreach (['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN'] as $role) {
+$tests['ObR creators automatically approve requests after budget validation'] = function (): void {
+    foreach (['CPDC_ADMIN', 'BUDGET_ADMIN', 'ENCODER'] as $role) {
         check(aip_role_allows(office_user($role), 'obligation.request.create'), $role . ' can create an ObR request');
+        check(obligation_request_should_auto_approve(['role' => $role]), $role . ' auto-approves its ObR requests');
     }
-    foreach (['ENCODER'] as $role) {
-        check(aip_role_allows(office_user($role), 'obligation.request.delete'), $role . ' has pending-request withdrawal capability');
+    check(aip_role_allows(office_user('ENCODER', 'OCHO'), 'obligation.request.create'), 'an encoder can create ObR requests for server-validated AIPs');
+    check(!aip_role_allows(office_user('MONITORING'), 'obligation.request.create'), 'Monitoring cannot create an ObR request');
+    foreach (['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING'] as $role) {
+        check(!aip_role_allows(office_user($role), 'obligation.request.delete'), $role . ' cannot withdraw an ObR request');
     }
-    foreach (['MONITORING'] as $role) {
-        check(!aip_role_allows(office_user($role), 'obligation.request.create'), $role . ' cannot create an ObR request');
-    }
-    foreach (['CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING'] as $role) {
-        check(!aip_role_allows(office_user($role), 'obligation.request.delete'), $role . ' cannot withdraw requests');
-    }
-    foreach (['CPDC_ADMIN', 'BUDGET_ADMIN'] as $role) {
-        check(aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' can decide an ObR request');
-    }
-    foreach (['ENCODER', 'MONITORING'] as $role) {
-        check(!aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' cannot decide an ObR request');
+    foreach (['ENCODER', 'CPDC_ADMIN', 'BUDGET_ADMIN', 'MONITORING'] as $role) {
+        check(!aip_role_allows(office_user($role), 'obligation.request.decide'), $role . ' cannot manually decide an ObR request');
     }
 };
 
@@ -1044,6 +1161,10 @@ $tests['ObR register posting targets an exact appropriation index'] = function (
         ['accountCode' => '5-02-13-041', 'expense' => 'Supplies', 'category' => 'mooeAmount', 'appropriation' => 500, 'adjustments' => [], 'obligations' => []],
     ]];
     check_same(0, obligation_request_register_index($register, '5-02-13-040', 'Training', 'mooeAmount'), 'request resolves the exact account index');
+    check_same(1000.0, obligation_request_index_budget(['cpdoRegister' => $register], 'MOOE', '5-02-13-040', 'Training'), 'request displays the matching annual budget');
+    check_same(0.0, obligation_request_index_budget(['cpdoRegister' => $register], 'PS', '5-02-13-040', 'Training'), 'annual budget lookup requires the matching expense class');
+    check(obligation_request_is_aip_category('__AIP_CATEGORY__', 'AIP Category'), 'AIP-category requests use the category-level marker');
+    check_same(750.0, obligation_request_index_budget(['psAmount' => 750], 'PS', '__AIP_CATEGORY__', 'AIP Category'), 'AIP-category requests use the posted AIP allocation');
     check_same(['adjusted' => 900.0, 'obligated' => 200.0, 'remaining' => 700.0], obligation_request_index_balance($register['indexes'][0]), 'index balance accounts for adjustments and existing obligations');
     try {
         obligation_request_register_index($register, '5-02-13-999', 'Unknown', 'mooeAmount');
@@ -1051,6 +1172,65 @@ $tests['ObR register posting targets an exact appropriation index'] = function (
     } catch (ValidationException) {
         check(true, 'unknown register account is refused');
     }
+};
+
+$tests['office ObR budgets track categories and workbook object balances'] = function (): void {
+    $budgets = obligation_request_office_budget_totals([
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Training', 'accountCode' => '5-02-13-040', 'psAmount' => 0, 'mooeAmount' => 500, 'feAmount' => 0, 'coAmount' => 0],
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Office Supplies', 'accountCode' => '5-02-03-001', 'psAmount' => 0, 'mooeAmount' => 250, 'feAmount' => 0, 'coAmount' => 0],
+        ['office' => 'Office of the City Health Officer', 'psAmount' => 1000, 'mooeAmount' => 0, 'feAmount' => 0, 'coAmount' => 0],
+        ['office' => 'Office of the City Health Officer', 'psAmount' => 0, 'mooeAmount' => 250, 'feAmount' => 40, 'coAmount' => 0],
+        ['office' => 'Office of the City Engineer', 'psAmount' => 0, 'mooeAmount' => 900, 'feAmount' => 0, 'coAmount' => 0],
+    ], [
+        ['officeCode' => 'OCHO', 'expenseLine' => 'MOOE', 'accountCode' => '5-02-13-040', 'accountExpense' => 'Training', 'amount' => 100, 'status' => 'PENDING'],
+        ['officeCode' => 'OCHO', 'expenseLine' => 'MOOE', 'accountCode' => '5-02-13-040', 'accountExpense' => 'Training', 'amount' => 50, 'status' => 'APPROVED'],
+        ['officeCode' => 'OCHO', 'expenseLine' => 'MOOE', 'amount' => 20, 'status' => 'DISBURSED'],
+        ['officeCode' => 'OCHO', 'expenseLine' => 'MOOE', 'amount' => 500, 'status' => 'REJECTED'],
+        ['officeCode' => 'OCHO', 'expenseLine' => 'PS', 'amount' => 10, 'status' => 'PENDING'],
+    ]);
+    $byOffice = array_column($budgets, null, 'officeCode');
+    check_same(1000.0, $byOffice['OCHO']['lines']['MOOE']['annualBudget'], 'office budget entries combine by canonical office and expenditure type');
+    check_same(70.0, $byOffice['OCHO']['lines']['MOOE']['obligated'], 'approved and disbursed requests remain charged');
+    check_same(100.0, $byOffice['OCHO']['lines']['MOOE']['reserved'], 'pending requests reserve office budget');
+    check_same(830.0, $byOffice['OCHO']['lines']['MOOE']['remaining'], 'available office budget excludes pending and approved requests');
+    check_same(990.0, $byOffice['OCHO']['lines']['PS']['remaining'], 'request totals are isolated by expenditure type');
+    $training = array_values(array_filter($byOffice['OCHO']['objects'], static fn(array $object): bool => $object['expense'] === 'Training'))[0];
+    check_same(500.0, $training['annualBudget'], 'object budget follows the account-code line from the workbook');
+    check_same(50.0, $training['obligated'], 'approved object requests remain charged to their object line');
+    check_same(100.0, $training['reserved'], 'pending object requests reserve their object line');
+    check_same(350.0, $training['remaining'], 'object balance subtracts only requests for the selected object');
+    $standaloneOfficeObject = obligation_request_office_budget_totals([
+        [
+            'officeCode' => 'CPDO',
+            'office' => 'Office of the City Planning and Development Coordinator',
+            'expense' => 'Office Supplies',
+            'accountCode' => '5-02-03-001',
+            'mooeAmount' => 800,
+        ],
+    ], [
+        ['officeCode' => 'CPDO', 'expenseLine' => 'MOOE', 'accountCode' => '5-02-03-001', 'accountExpense' => 'Office Supplies', 'amount' => 125, 'status' => 'APPROVED'],
+        ['officeCode' => 'CPDO', 'expenseLine' => 'MOOE', 'accountCode' => '5-02-03-001', 'accountExpense' => 'Office Supplies', 'amount' => 75, 'status' => 'PENDING'],
+    ]);
+    $standaloneObjectBalance = $standaloneOfficeObject[0]['objects'][0];
+    check_same(800.0, $standaloneObjectBalance['annualBudget'], 'standalone office OoEs enter the office budget summary');
+    check_same(600.0, $standaloneObjectBalance['remaining'], 'the standalone OoE balance subtracts approved and pending requests');
+    $uniqueAipObject = obligation_request_office_budget_totals([
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'aipEntryId' => 'aip-one', 'coAmount' => 100],
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'aipEntryId' => 'aip-one', 'coAmount' => 50],
+    ], []);
+    check_same('aip-one', $uniqueAipObject[0]['objects'][0]['aipEntryId'], 'a unique AIP link follows its combined office object');
+    $ambiguousAipObject = obligation_request_office_budget_totals([
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'aipEntryId' => 'aip-one', 'coAmount' => 100],
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'aipEntryId' => 'aip-two', 'coAmount' => 50],
+    ], []);
+    check_same(null, $ambiguousAipObject[0]['objects'][0]['aipEntryId'], 'objects shared by multiple AIPs are not assigned an arbitrary link');
+    $mixedAipObject = obligation_request_office_budget_totals([
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'aipEntryId' => 'aip-one', 'coAmount' => 100],
+        ['office' => 'Office of the City Health Officer', 'expense' => 'Equipment', 'accountCode' => '5-04-04-010', 'coAmount' => 50],
+    ], []);
+    check_same(null, $mixedAipObject[0]['objects'][0]['aipEntryId'], 'objects with linked and unlinked funding stay office-based');
+    check_same('Training', obligation_request_office_object_budget($byOffice['OCHO'], 'MOOE', '5-02-13-040', 'Training')['expense'], 'the selected object resolves by expenditure type, account code, and name');
+    check_same(null, obligation_request_office_object_budget($byOffice['OCHO'], 'MOOE', '5-02-13-040', 'Office Supplies'), 'a mismatched account-code and object pair is rejected');
 };
 
 $tests['account-code quarterly plans fit the adjusted appropriation'] = function (): void {
@@ -1075,6 +1255,8 @@ $tests['authoring is scoped to the encoder office'] = function (): void {
     $encoder = office_user('ENCODER', 'CPDO');
     check(aip_can($encoder, 'aip.edit', ['officeCode' => 'CPDO']), 'an encoder edits its assigned office');
     check(!aip_can($encoder, 'aip.edit', ['officeCode' => 'OCHO']), 'an encoder is refused another office');
+    check(aip_can($encoder, 'aip.physical.performance', ['officeCode' => 'CPDO']), 'an encoder updates physical performance for its assigned office');
+    check(!aip_can($encoder, 'aip.physical.performance', ['officeCode' => 'OCHO']), 'an encoder cannot update physical performance for another office');
     check(!aip_can($encoder, 'aip.create', ['officeCode' => null]), 'nothing can be created without an office');
     check(!aip_can(office_user('ENCODER'), 'aip.create', ['officeCode' => 'CPDO']), 'an unassigned encoder cannot create');
     check(aip_can($encoder, 'view.ledger', ['officeCode' => 'OCHO']), 'the shared register is readable across offices');
@@ -1094,11 +1276,10 @@ $tests['CPDC has city-wide authoring and repairs legacy rows, and IT has none'] 
 // offices.php -- resolving a department title to a canonical code
 // ---------------------------------------------------------------------------------------------
 $tests['the canonical office list is complete and unique'] = function (): void {
-    // 32, not the 29 the workbook prints: CPD, OCPDC and OCPDO are three distinct departments in
-    // the owner's structure, so they are listed as their own offices rather than folded into CPDO.
-    check_same(32, count(aip_offices()), 'the list holds every office, including the three planning offices');
-    check_same(32, count(array_unique(aip_office_codes())), 'office codes are unique');
+    check_same(29, count(aip_offices()), 'the list matches the 29 offices in the supplied sheet');
+    check_same(29, count(array_unique(aip_office_codes())), 'office codes are unique');
     check(aip_office_exists(aip_budget_office_code()), 'the budget office code is part of the list');
+    check_same('Office of the City Environmental and Natural Resources Officer', aip_office_name('OCENRO'), 'OCENRO matches the supplied office name');
     foreach (aip_offices() as $office) {
         check($office['code'] !== '' && $office['name'] !== '', 'every office has a code and a title');
         check_same($office['name'], aip_office_name($office['code']), 'a code resolves back to its title');
@@ -1110,8 +1291,11 @@ $tests['a department title resolves to its office, or to nothing at all'] = func
     check_same('OCHO', office_code_for_department('City Health Officer'), 'the abbreviated title resolves');
     check_same('OCHO', office_code_for_department('Office of the City Health Officer (Main)'), 'an annotated title resolves');
     check_same('OCBO', office_code_for_department('ocbo'), 'a code resolves regardless of case');
-    check_same('CMO', office_code_for_department('OCM-CSU'), 'a workbook mayor-office abbreviation resolves');
-    check_same('PDAO', office_code_for_department('OCPDAO'), 'a workbook PDAO abbreviation resolves');
+    check_same('CMO', office_code_for_department('OCM'), 'the listed mayor-office abbreviation resolves');
+    check_same('PDAO', office_code_for_department('CPDAO'), 'the listed PDAO abbreviation resolves');
+    check_same('CPDO', office_code_for_department('OCPDC'), 'the listed CPDO reference acronym resolves to its sheet office');
+    check_same('PopCom', office_code_for_department('CPD'), 'the listed CPD reference acronym resolves to PopCom');
+    check_same('CPDO', office_code_for_department('Office of the City Planning and Development Coordinator'), 'the CPDO title resolves');
     check_same('OCICTO', office_code_for_department('OCICTO, DPS'), 'a collaboration row uses its first recognized office');
     check_same('CMO', office_code_for_department('DILG / OCM'), 'a collaboration row skips a partner not in the office list');
     check_same('OCE', office_code_for_department('OCE / OCSWDO'), 'a collaboration row keeps the listed lead office');
@@ -1124,16 +1308,41 @@ $tests['a department title resolves to its office, or to nothing at all'] = func
     check_same(null, office_code_for_department('   '), 'a blank office resolves to nothing');
 };
 
-$tests['CPD, OCPDC and OCPDO are separate offices, never spellings of CPDO'] = function (): void {
-    // `cpd` and `ocpdc` used to be aliases for CPDO, so a row typed as one planning office was
-    // coded as another and handed to that office's encoder. Each code and title must now resolve
-    // to its own office, and the CPDO title must still reach CPDO.
-    foreach (['CPD', 'OCPDC', 'OCPDO', 'CPDO'] as $code) {
-        check_same($code, office_code_for_department($code), $code . ' resolves to itself when typed as a code');
-        check_same($code, office_code_for_department(strtolower($code)), $code . ' resolves to itself in lower case');
-        check_same($code, office_code_for_department(aip_office_name($code)), $code . ' resolves to itself from its own title');
+$tests['office reference acronyms match the supplied sheet'] = function (): void {
+    $expectedAliases = [
+        'ocm' => 'CMO',
+        'ocvmspo' => 'OCVM.SP',
+        'ocvmosp' => 'OCVM.SP',
+        'oca' => 'CAdmin',
+        'ocacct' => 'OAcct',
+        'ccr' => 'OCCR',
+        'occr' => 'OCCR',
+        'ocpdc' => 'CPDO',
+        'cpd' => 'PopCom',
+        'cpdao' => 'PDAO',
+        'ocv' => 'OCVET',
+    ];
+    check_same($expectedAliases, aip_office_aliases(), 'the resolver contains only the supplied reference-code acronyms');
+    check_same(null, office_code_for_department('OCPDO'), 'an acronym not present in the sheet is not a canonical office or alias');
+    foreach ($expectedAliases as $alias => $code) {
+        check_same($code, office_code_for_department($alias), 'the listed acronym ' . $alias . ' resolves to ' . $code);
     }
-    check_same('CPDO', office_code_for_department('Office of the City Planning and Development Coordinator'), 'the CPDO title still resolves to CPDO');
+};
+
+$tests['retired office rows stay out of the runtime directory'] = function (): void {
+    aip_set_runtime_offices([
+        ['code' => 'CPD', 'name' => 'Legacy CPD', 'sector' => ''],
+        ['code' => 'OCPDC', 'name' => 'Legacy OCPDC', 'sector' => ''],
+        ['code' => 'OCPDO', 'name' => 'Legacy OCPDO', 'sector' => ''],
+        ['code' => 'ZZTEST', 'name' => 'Imported Test Office', 'sector' => ''],
+    ]);
+    $codes = aip_office_codes();
+    check(in_array('ZZTEST', $codes, true), 'a valid runtime-created office remains available');
+    foreach (['CPD', 'OCPDC', 'OCPDO'] as $code) {
+        check(!in_array($code, $codes, true), $code . ' is excluded from runtime office selectors');
+        check(aip_is_legacy_office_code($code), $code . ' is recognized as a retired office code');
+    }
+    aip_set_runtime_offices([]);
 };
 
 $tests['an alias maps one spelling to one canonical office'] = function (): void {
@@ -1209,17 +1418,24 @@ $tests['the declared roles, their labels and the SQL ENUMs agree'] = function ()
     check(str_contains($schema, "when'encoder_cho'then'ocho'when'encoder_ceo'then'oce'"), 'legacy encoder office assignments are preserved');
 };
 
-$tests['standalone ObR storage exists in fresh-install and migration schemas'] = function (): void {
+$tests['office-based ObR storage allows requests without an AIP link'] = function (): void {
     $install = (string)file_get_contents(__DIR__ . '/../annual_investment_program_ledger.sql');
     $migration = (string)file_get_contents(__DIR__ . '/../schema.php');
     foreach ([$install, $migration] as $schema) {
         check(str_contains($schema, 'obligation_requests'), 'the schema defines persistent ObR requests');
-        foreach (['obr_number', 'aip_entry_identifier', 'office_code', 'expense_line', 'account_code', 'account_expense', 'amount', 'status', 'requested_by', 'reviewed_by'] as $column) {
+        foreach (['obr_number', 'aip_entry_identifier', 'budget_basis', 'office_code', 'expense_line', 'account_code', 'account_expense', 'amount', 'status', 'requested_by', 'reviewed_by'] as $column) {
             check(str_contains($schema, $column), 'ObR storage includes ' . $column);
         }
     }
+    check(str_contains($install, '`aip_entry_identifier` varchar(80) DEFAULT NULL'), 'fresh schema allows office-based requests without an AIP');
+    check(str_contains($migration, 'aip_entry_identifier VARCHAR(80) NULL'), 'migration creates an optional AIP link');
+    check(str_contains($migration, 'MODIFY aip_entry_identifier VARCHAR(80) NULL'), 'existing AIP-only tables are migrated for office requests');
     $store = (string)file_get_contents(__DIR__ . '/../ledger_store.php');
-    check(str_contains($store, 'FOR UPDATE') && str_contains($store, "status = 'PENDING'") && str_contains($store, "'obreNumber' => (string)\$request['obr_number']"), 'ObR allocation checks reserve pending amounts and approvals post to the register');
+    check(str_contains($store, 'FOR UPDATE') && str_contains($store, "'obreNumber' => (string)\$request['obr_number']"), 'legacy AIP requests still lock and post to their register');
+    check(str_contains($store, 'store_obligation_office_budgets') && str_contains($store, 'obligation_request_office_budget_totals'), 'office requests use combined Executive Budget category balances');
+    check(str_contains($store, "\$request['budget_basis'] === 'OFFICE_BUDGET'") && str_contains($store, 'budget_basis AS budgetBasis'), 'office-object requests preserve their basis separately from an optional AIP association');
+    check(str_contains($store, 'count($aipEntryIds) === 1') && str_contains($store, 'The selected object of expenditure has a different AIP association'), 'office requests only retain the AIP uniquely associated with the selected object');
+    check(str_contains($store, 'account_code AS accountCode') && str_contains($store, 'account_code = VALUES(account_code)'), 'Executive Budget objects persist their account-code index');
     check(str_contains($store, 'assert_fiscal_year_open($db, $fiscalYear)'), 'ObR creation respects closed fiscal years');
 };
 
@@ -1273,6 +1489,37 @@ $tests['an encoder edits its own draft and nothing else'] = function (): void {
     check_forbidden(fn() => assert_entry_change_allowed($encoder, $posted, array_merge($posted, ['ppaDescription' => 'Revised']), 'CPDO', 'CPDO'), 'Draft, pending or returned', 'a posted AIP is closed to the encoder');
 };
 
+$tests['an encoder updates physical performance only for its office and posted AIPs'] = function (): void {
+    $encoder = office_user('ENCODER', 'CPDO');
+    $posted = entry_with_status('POSTED');
+    $physical = [
+        'Q1' => ['target' => 10.0, 'actual' => 4.0],
+        'Q2' => ['target' => 0.0, 'actual' => 0.0],
+        'Q3' => ['target' => 0.0, 'actual' => 0.0],
+        'Q4' => ['target' => 0.0, 'actual' => 0.0],
+        'varianceAsOf' => '',
+        'remarks' => '',
+    ];
+    $updated = array_merge($posted, ['physicalPerformance' => $physical]);
+    assert_entry_change_allowed($encoder, $posted, $updated, 'CPDO', 'CPDO');
+    check(true, 'an encoder can update physical targets and actuals for its assigned office');
+    check_forbidden(
+        fn() => assert_entry_change_allowed($encoder, $posted, $updated, 'OCHO', 'OCHO'),
+        'cannot change',
+        'an encoder cannot update another office\'s physical performance'
+    );
+    check_forbidden(
+        fn() => assert_entry_change_allowed($encoder, $posted, array_merge($posted, ['budgetPerformance' => ['Q1' => ['released' => 1.0]]]), 'CPDO', 'CPDO'),
+        'cannot change',
+        'an encoder cannot update financial performance'
+    );
+    check_forbidden(
+        fn() => assert_entry_change_allowed($encoder, entry_with_status('DRAFT'), array_merge(entry_with_status('DRAFT'), ['physicalPerformance' => $physical]), 'CPDO', 'CPDO'),
+        'only on a posted AIP',
+        'physical performance cannot be updated before approval'
+    );
+};
+
 $tests['CPDC administration may remark and edit city-wide AIPs'] = function (): void {
     $cpdcAdmin = office_user('CPDC_ADMIN', 'CPDO');
     $draft = entry_with_status('DRAFT');
@@ -1280,6 +1527,21 @@ $tests['CPDC administration may remark and edit city-wide AIPs'] = function (): 
     assert_entry_change_allowed($cpdcAdmin, $draft, $remarked, 'CPDO', 'CPDO');
     assert_entry_change_allowed($cpdcAdmin, $draft, array_merge($draft, ['psAmount' => 500.0]), 'CPDO', 'CPDO');
     check(true, 'CPDC can leave remarks and edit AIP allocations');
+
+    $postedBlank = entry_with_status('POSTED', ['ppaDescription' => '']);
+    $postedRepair = array_merge($postedBlank, ['ppaDescription' => 'Restored program title']);
+    assert_entry_change_allowed($cpdcAdmin, $postedBlank, $postedRepair, 'OCHO', 'OCHO', false, true);
+    check(true, 'CPDC may fill a blank program field on a posted AIP during import repair');
+    check_forbidden(
+        fn() => assert_entry_change_allowed(office_user('ENCODER', 'OCHO'), $postedBlank, $postedRepair, 'OCHO', 'OCHO', false, true),
+        'Only a CPDC administrator',
+        'posted blank-field repair is restricted to CPDC'
+    );
+    check_forbidden(
+        fn() => assert_entry_change_allowed($cpdcAdmin, $postedBlank, array_merge($postedRepair, ['psAmount' => 501.0]), 'OCHO', 'OCHO', false, true),
+        'Only a CPDC administrator',
+        'posted repair cannot alter the amounts'
+    );
 };
 
 $tests['monitoring records performance only, and only after posting'] = function (): void {
@@ -1309,10 +1571,17 @@ $tests['review transitions follow the review capability'] = function (): void {
         'Q3' => ['psAmount' => 0.0, 'mooeAmount' => 0.0, 'feAmount' => 0.0, 'coAmount' => 300.0],
         'Q4' => ['psAmount' => 0.0, 'mooeAmount' => 0.0, 'feAmount' => 0.0, 'coAmount' => 0.0],
     ];
-    $approved = array_merge($submitted, ['status' => 'POSTED', 'budgetPlan' => $plan]);
+    $approved = array_merge($submitted, ['status' => 'POSTED', 'approvedBy' => 'CPDC Administrator']);
     assert_entry_change_allowed(office_user('CPDC_ADMIN'), $submitted, $approved, 'CPDO', 'CPDO');
-    check(true, 'CPDC posts an approved AIP');
-    check_forbidden(fn() => assert_entry_change_allowed(office_user('CPDC_ADMIN'), $submitted, array_merge($submitted, ['status' => 'POSTED']), 'CPDO', 'CPDO'), 'budget plan', 'posting without a balanced plan is refused');
+    check(true, 'CPDC posts an approved AIP before quarterly planning');
+    $posted = entry_with_status('POSTED');
+    assert_entry_change_allowed(office_user('BUDGET_ADMIN'), $posted, array_merge($posted, ['budgetPlan' => $plan]), 'CPDO', 'CPDO');
+    check(true, 'Budget can add the quarterly plan after approval');
+    check_forbidden(
+        fn() => assert_entry_change_allowed(office_user('BUDGET_ADMIN'), $submitted, array_merge($submitted, ['budgetPlan' => $plan]), 'CPDO', 'CPDO'),
+        'only after CPDC approves',
+        'Budget cannot plan a pending AIP'
+    );
     $rejected = array_merge($submitted, ['status' => 'REJECTED']);
     assert_entry_change_allowed(office_user('CPDC_ADMIN'), $submitted, $rejected, 'CPDO', 'CPDO');
     check(true, 'CPDC may reject a submitted AIP');
@@ -1769,6 +2038,108 @@ $tests['the report catalogue names each report once'] = function (): void {
     check(!report_type_exists('nope'), 'an unknown type is refused');
 };
 
+$tests['the Executive Budget recap includes scoped office Object of Expenditure amounts'] = function (): void {
+    $report = build_report('exec_budget_recap', [
+        'year' => 2026,
+        'officeCode' => 'CPDO',
+        'officeLabel' => 'CPDO',
+        'budgets' => [[
+            'officeCode' => 'CPDO',
+            'office' => 'CPDO',
+            'fundingSource' => 'General Fund',
+            'description' => 'Existing budget entry',
+            'psAmount' => 50.0,
+        ]],
+        'officeObjects' => [
+            [
+                'officeCode' => 'CPDO',
+                'officeName' => 'CPDO',
+                'category' => 'MOOE',
+                'fundingSource' => 'General Fund',
+                'annualBudget' => 100.0,
+                'accountCode' => '5020201',
+                'accountExpense' => 'Office supplies',
+            ],
+            [
+                'officeCode' => 'CPDO',
+                'officeName' => 'CPDO',
+                'category' => 'CO',
+                'fundingSource' => 'LDRRMF (5% Calamity)',
+                'annualBudget' => 200.0,
+                'accountCode' => '5060405',
+                'accountExpense' => 'Equipment',
+            ],
+            [
+                'officeCode' => 'OCHO',
+                'officeName' => 'OCHO',
+                'category' => 'MOOE',
+                'fundingSource' => 'General Fund',
+                'annualBudget' => 999.0,
+                'accountCode' => '5020201',
+                'accountExpense' => 'Other office supplies',
+            ],
+        ],
+    ]);
+
+    check_same(3, count($report['rows']), 'the report includes both office OoEs and the existing budget row');
+    check_same(100.0, (float)$report['totals']['mooeAmount'], 'the office MOOE amount is included');
+    check_same(200.0, (float)$report['totals']['specialPurposeAmount'], 'the SPA amount is included separately');
+    check_same(350.0, (float)$report['totals']['total'], 'all in-scope office and Executive Budget amounts are totaled');
+};
+
+$tests['the obligation report includes standalone OoE indexes and settled requests once'] = function (): void {
+    $report = build_report('cpdo_obligation_register', [
+        'year' => 2026,
+        'officeCode' => 'CPDO',
+        'officeObjects' => [[
+            'officeCode' => 'CPDO',
+            'officeName' => 'CPDO',
+            'category' => 'MOOE',
+            'accountCode' => '5020201',
+            'accountExpense' => 'Office supplies',
+            'aipRefOffice' => '',
+            'annualBudget' => 100.0,
+            'expenditureIndexes' => [[
+                'category' => 'mooeAmount',
+                'appropriation' => 100.0,
+                'transactions' => [[
+                    'date' => '2026-03-01',
+                    'obreNumber' => 'OBR-2026-1',
+                    'description' => 'Office supplies',
+                    'amount' => 40.0,
+                ]],
+            ]],
+        ]],
+        'officeRequests' => [
+            [
+                'officeCode' => 'CPDO',
+                'expenseLine' => 'MOOE',
+                'accountCode' => '5020201',
+                'accountExpense' => 'Office supplies',
+                'date' => '2026-03-01',
+                'obreNumber' => 'OBR-2026-1',
+                'particulars' => 'Office supplies',
+                'amount' => 40.0,
+            ],
+            [
+                'officeCode' => 'CPDO',
+                'expenseLine' => 'MOOE',
+                'accountCode' => '5020201',
+                'accountExpense' => 'Office supplies',
+                'date' => '2026-03-02',
+                'obreNumber' => 'OBR-2026-2',
+                'particulars' => 'Printer paper',
+                'amount' => 10.0,
+            ],
+        ],
+    ]);
+
+    check_same(1, count($report['rows']), 'the standalone office object appears in the obligation report');
+    check_same(100.0, (float)$report['rows'][0]['appropriation'], 'the office object appropriation is shown');
+    check_same(50.0, (float)$report['rows'][0]['obligated'], 'an indexed transaction and its matching request are counted once');
+    check_same(50.0, (float)$report['rows'][0]['balance'], 'the office-object balance reflects its obligations');
+};
+
 $tests['a register report counts only posted rows in the chosen year and office'] = function (): void {
     $entries = [
         report_entry('POSTED', 'CPDO', 2026, 100.0, 'FY26-CPDO-A'),
@@ -1786,6 +2157,74 @@ $tests['a register report counts only posted rows in the chosen year and office'
     $nomatch = build_report('aip_register', ['year' => 2026, 'officeCode' => 'OCBO', 'entries' => $entries]);
     check($nomatch['empty'], 'a report with no rows is flagged empty');
     check($nomatch['notes'] !== [], 'and says why');
+};
+
+$tests['monitoring and analytics reports use uniquely linked OoE obligations'] = function (): void {
+    $entry = comparison_entry(
+        'POSTED',
+        'Office of the City Planning and Development Coordinator',
+        'CPDO',
+        'General Fund',
+        2026,
+        100.0,
+        'FY26-CPDO',
+        ['released' => 80.0, 'obligated' => 10.0]
+    );
+    $analyticsRow = [
+        'aipRefCode' => 'FY26-CPDO',
+        'officeCode' => 'CPDO',
+        'ooeLinked' => true,
+        'ooeObligated' => 60.0,
+        'obligated' => 60.0,
+    ];
+
+    $monitoring = build_report('project_monitoring', [
+        'year' => 2026,
+        'entries' => [$entry],
+        'analyticsRows' => [$analyticsRow],
+    ]);
+    check_same(60.0, (float)$monitoring['rows'][0]['obligated'], 'project monitoring uses the matched OoE total');
+
+    $exception = build_report('analytics_exceptions', [
+        'year' => 2026,
+        'entries' => [$entry],
+        'analyticsRows' => [[
+            ...$analyticsRow,
+            'name' => 'Linked project',
+            'office' => 'Office of the City Planning and Development Coordinator',
+            'appropriation' => 100.0,
+            'released' => 80.0,
+            'utilization' => 60.0,
+            'progress' => null,
+            'kinds' => [],
+        ]],
+    ]);
+    check_same(60.0, (float)$exception['rows'][0]['obligated'], 'analytics exceptions uses the same matched OoE total');
+
+    $comparison = build_report('fiscal_comparison', [
+        'year' => 2026,
+        'compareYear' => 2025,
+        'entries' => [$entry],
+        'compareEntries' => [comparison_entry(
+            'POSTED',
+            'Office of the City Planning and Development Coordinator',
+            'CPDO',
+            'General Fund',
+            2025,
+            100.0,
+            'FY25-CPDO',
+            ['released' => 40.0, 'obligated' => 5.0]
+        )],
+        'analyticsRows' => [$analyticsRow],
+        'compareAnalyticsRows' => [[
+            ...$analyticsRow,
+            'aipRefCode' => 'FY25-CPDO',
+            'ooeObligated' => 20.0,
+            'obligated' => 20.0,
+        ]],
+    ]);
+    check_same(20.0, (float)$comparison['rows'][0]['baseObligated'], 'comparison uses the earlier year OoE amount');
+    check_same(60.0, (float)$comparison['rows'][0]['compareObligated'], 'comparison uses the selected year OoE amount');
 };
 
 $tests['a report CSV carries its metadata, its columns and its totals'] = function (): void {

@@ -65,6 +65,13 @@ try {
         throw new ValidationException('Reports are limited to the office this account is assigned to.', 403);
     }
     $filter = $scope !== null ? $scope : $requestedCode;
+    $reportsUsingOfficeObligations = ['project_monitoring', 'analytics_exceptions', 'fiscal_comparison'];
+    $analyticsRows = in_array($type, $reportsUsingOfficeObligations, true)
+        ? store_analytics($db, $filter, $year)['rows']
+        : [];
+    $compareAnalyticsRows = $type === 'fiscal_comparison' && $compareYear !== null
+        ? store_analytics($db, $filter, $compareYear)['rows']
+        : [];
     $report = build_report($type, [
         'year' => $year,
         'group' => $group,
@@ -73,7 +80,26 @@ try {
         'officeLabel' => $filter === null ? 'All offices' : (aip_office_name((string)$filter) ?: 'No office assigned'),
         'entries' => store_ledger_entries($db, $year, $filter),
         'compareEntries' => $compareYear === null ? [] : store_ledger_entries($db, $compareYear, $filter),
-        'budgets' => aip_role_allows($user, 'view.budget') ? store_budgets($db, $year) : [],
+        'analyticsRows' => $analyticsRows,
+        'compareAnalyticsRows' => $compareAnalyticsRows,
+        'budgets' => aip_role_allows($user, 'view.budget')
+            ? store_budgets($db, $year, null, aip_role_allows($user, 'budget.write'))
+            : [],
+        'compareBudgets' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+            ? store_budgets($db, $compareYear, null, aip_role_allows($user, 'budget.write'))
+            : [],
+        'officeObjects' => aip_role_allows($user, 'view.budget')
+            ? store_office_expenditure_objects($db, $year, null, aip_role_allows($user, 'budget.write'))
+            : [],
+        'compareOfficeObjects' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+            ? store_office_expenditure_objects($db, $compareYear, null, aip_role_allows($user, 'budget.write'))
+            : [],
+        'officeRequests' => aip_role_allows($user, 'view.budget') || $type === 'cpdo_obligation_register'
+            ? store_report_office_requests($db, $year, $filter)
+            : [],
+        'compareOfficeRequests' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+            ? store_report_office_requests($db, $compareYear, $filter)
+            : [],
     ]);
 } catch (ValidationException $exception) {
     $error = $exception->getMessage();
@@ -176,6 +202,47 @@ $csvQuery = $report === null ? '' : '?' . http_build_query(['action' => 'report-
                     <?php endif; ?>
                 </table>
             </div>
+        <?php endif; ?>
+
+        <?php if (($report['financialSources'] ?? []) !== []): ?>
+            <section class="report-financial-sources">
+                <h2>Linked AIP, Executive Budget, OoE &amp; PPA Monitoring Data</h2>
+                <p>Additional source records for the selected year and office; the report above remains unchanged.</p>
+                <div class="report-table-wrap">
+                    <table class="report-table">
+                        <thead>
+                        <tr>
+                            <th>Source</th>
+                            <th>Fiscal Year</th>
+                            <th>Office</th>
+                            <th>AIP Ref</th>
+                            <th>Funding Source</th>
+                            <th>Object / PPA</th>
+                            <th>Account Code</th>
+                            <th class="align-right">Annual Budget</th>
+                            <th class="align-right">Obligated</th>
+                            <th class="align-right">Available</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <?php foreach ($report['financialSources'] as $sourceRow): ?>
+                            <tr>
+                                <td><?= report_h($sourceRow['source'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['fiscalYear'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['office'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['aipRefCode'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['fundingSource'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['description'] ?? '') ?></td>
+                                <td><?= report_h($sourceRow['accountCode'] ?? '') ?></td>
+                                <td class="align-right"><?= report_h(report_format_value($sourceRow['appropriation'] ?? 0, 'currency')) ?></td>
+                                <td class="align-right"><?= report_h(report_format_value($sourceRow['obligated'] ?? 0, 'currency')) ?></td>
+                                <td class="align-right"><?= report_h(report_format_value($sourceRow['available'] ?? 0, 'currency')) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         <?php endif; ?>
 
         <footer class="report-footer">

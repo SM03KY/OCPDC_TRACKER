@@ -226,10 +226,49 @@ test("a data-arg-from names an attribute the control actually carries", () => {
     assert.deepEqual(missing, [], "data-arg-from pointing at an attribute that is not there:\n  " + missing.join("\n  "));
 });
 
-test("Executive Budget and PPA monitoring retain the workbook's grouped formats", () => {
-    assert.match(HTML, /colspan="11"[^>]*>Proposed Budget FY 2026/);
-    assert.match(HTML, /colspan="12"[^>]*>CY 2025 Actual/);
-    assert.match(HTML, /colspan="10"[^>]*>Changes — FY 2026 vs 2025/);
+test("unlisted offices are created on import without requiring Apply", () => {
+    const render = SCRIPT.match(/function renderImportRows\(result\) \{([\s\S]*?)\n {8}\}/)?.[1] || "";
+    const handler = SCRIPT.match(/async function editImportOffice\(element\) \{([\s\S]*?)\n {8}\}/)?.[1] || "";
+    assert.ok(render.includes("Will be created when you import:"), "the preview explains when a new office is created");
+    assert.ok(!render.includes('value="__create__"'), "new offices do not require a separate create-office selection");
+    assert.ok(handler.includes('apiRequest("import-validate"'), "Apply remains limited to choosing an existing office");
+});
+
+test("Executive Budget groups objects under only the categories with amounts", () => {
+    const recap = HTML.match(/<section id="executiveBudgetReport"[\s\S]*?<tbody id="executiveBudgetRows"/)?.[0] || "";
+    const render = SCRIPT.match(/function renderExecutiveBudget\(\) \{([\s\S]*?)\n        function updateExecutiveBudgetEntryTotal/)?.[1] || "";
+    assert.ok(recap.includes(">AIP Ref Code</th>"));
+    assert.ok(recap.includes(">Object of Expenditure</th>"));
+    assert.ok(recap.includes(">Amount</th>"));
+    assert.ok(recap.includes('id="executiveBudgetOfficeFilter"'), "the recap exposes its office filter");
+    assert.equal((HTML.match(/id="executiveBudgetOfficeFilter"/g) || []).length, 1, "there is one shared office filter");
+    assert.ok(render.includes("orderExecutiveBudgetRecapEntries(filteredEntries)"), "sheet row order is used when available");
+    assert.ok(render.includes("getExecutiveBudgetRecapCategories(orderedEntries)"), "categories are rendered in fixed type order");
+    assert.ok(SCRIPT.includes('rows.push(["", "", label, ""])'), "the export includes category section headings");
+    assert.ok(!recap.includes("Proposed Budget FY 2026"));
+});
+
+test("CPDO budget category cards open a preselected appropriation index form", () => {
+    const summary = SCRIPT.match(/function updateCpdoRegisterSummary\(\) \{([\s\S]*?)\n        let cpdoActiveEntry/)?.[1] || "";
+    const addIndex = SCRIPT.match(/function addCpdoIndex\([\s\S]*?\n        function openCpdoRegister/)?.[0] || "";
+    assert.ok(summary.includes('document.createElement(canAddIndex ? "button" : "div")'));
+    assert.ok(summary.includes("panel.disabled = remaining <= 0.005"));
+    assert.ok(summary.includes("panel.addEventListener(\"click\", () => addCpdoIndex(category.key))"));
+    assert.ok(addIndex.includes("createCpdoIndex({ category: category.key"));
+    assert.ok(addIndex.includes('card.querySelector(\'[data-cpdo-field="accountCode"]\')'));
+    assert.ok(!HTML.includes('id="addCpdoIndex"'), "the plus button is replaced by the budget category cards");
+});
+
+test("ObR dashboard uses the budget manager instead of separate office register lists", () => {
+    const manager = SCRIPT.match(/function renderExecutiveBudgetManagerEntries\(\) \{([\s\S]*?)\n        function formatCpdoRegister/)?.[1] || "";
+    assert.ok(!HTML.includes("Office Object of Expenditure Registers") && !HTML.includes('id="cpdoExecutiveBudgetCards"'), "the separate office register list is removed");
+    assert.ok(!HTML.includes("AIP-Linked Register Details") && !HTML.includes('id="cpdoProjectCards"'), "AIP-linked register details remain removed");
+    assert.ok(HTML.includes('id="executiveBudgetManagerOfficeFilter"') && HTML.includes('id="executiveBudgetManagerSearch"'), "budget management has office and text filters");
+    assert.ok(manager.includes("executiveBudgetManagerOfficeFilter") && manager.includes("executiveBudgetManagerSearch"), "manager rows use the dedicated filters");
+    assert.ok(manager.includes("executiveBudgetEntries.filter") && manager.includes("officeKey !== office") && manager.includes("entry.accountCode"), "the filters narrow entries by office, account code, and object details");
+});
+
+test("PPA monitoring retains the workbook's grouped formats", () => {
     assert.match(HTML, /Annual Budget Amount/);
     assert.match(HTML, /colspan="5"[^>]*>Target Output/);
     assert.match(HTML, /colspan="5"[^>]*>Actual Output \/ Performance/);
@@ -237,4 +276,44 @@ test("Executive Budget and PPA monitoring retain the workbook's grouped formats"
         assert.ok(SCRIPT.includes(heading), "PPA monitoring includes " + heading);
     }
     assert.ok(HTML.includes("1st Quarter") && HTML.includes(">Annual</th>"), "PPA monitoring displays quarterly and annual columns");
+});
+
+test("ObR requests are scoped by office and use its itemized Executive Budget", () => {
+    for (const control of ["obrOfficeSelect", "obrObjectSelect", "obrDetailsForm", "obrAnnualBudget"]) {
+        assert.ok(HTML.includes(`id="${control}"`), "ObR form includes " + control);
+    }
+    assert.ok(!HTML.includes('id="obrExpenseLineSelect"'), "office selection leads directly to its object expenditures");
+    assert.match(HTML, /id="obrDetailsForm" class="hidden/, "obligation fields wait until an object is selected");
+    for (const heading of ["Budget Basis", "Type / Object of Expenditure", "Annual Budget"]) {
+        assert.ok(HTML.includes(`>${heading}</th>`) || HTML.includes(`>${heading}</label>`), "ObR view includes " + heading);
+    }
+    assert.ok(!HTML.includes('id="obrAipSelect"') && !HTML.includes('id="obrRegisterIndex"'), "new requests do not require an AIP or appropriation index");
+    assert.ok(SCRIPT.includes('officeCode: document.getElementById("obrOfficeSelect")?.value || ""') &&
+        SCRIPT.includes('budgetBasis: "OFFICE_BUDGET"') &&
+        SCRIPT.includes('aipEntryId: document.getElementById("obrObjectSelect")?.selectedOptions?.[0]?.dataset.aipEntryId || ""') &&
+        SCRIPT.includes('expenseLine: document.getElementById("obrObjectSelect")?.selectedOptions?.[0]?.dataset.category || ""'), "ObR creation derives its expenditure type from the selected object");
+    assert.ok(SCRIPT.includes("office?.objects") && SCRIPT.includes('accountCode: document.getElementById("obrObjectSelect")'), "ObR requests select and submit an office's itemized object of expenditure");
+    assert.ok(SCRIPT.includes("group.label = line.label") && SCRIPT.includes("option.dataset.category = object.category"), "office objects are grouped by expenditure category and retain their category for submission");
+    assert.ok(SCRIPT.includes('detailsForm.classList.toggle("hidden", !office || !object || object.category !== expenseLine)'), "the obligation form is shown only for a valid office object");
+    assert.ok(SCRIPT.includes("budget.remaining"), "the form validates against the office's remaining category budget");
+    assert.ok(HTML.includes('id="utilizationChart"'), "dashboard uses the budget utilization chart");
+    assert.ok(SCRIPT.includes("getBudgetUtilization(aipEntries, budgetPlanCategories)"), "chart compares posted budgets with register obligations");
+});
+
+test("Executive Budget objects are grouped by office and managed on the ObR view", () => {
+    const recap = SCRIPT.match(/function renderExecutiveBudget\(\) \{([\s\S]*?)\n        function updateExecutiveBudgetEntryTotal/)?.[1] || "";
+    const manager = SCRIPT.match(/function renderExecutiveBudgetManagerEntries\(\) \{([\s\S]*?)\n        function formatCpdoRegister/)?.[1] || "";
+    assert.ok(recap.includes("officeGroups") && recap.includes("Office Total"), "the Executive Budget recap has office groupings and subtotals");
+    assert.ok(HTML.includes('id="executiveBudgetManagerPanel"') && HTML.includes('id="executiveBudgetEntryRows"'), "the manager table is available in the ObR dashboard");
+    assert.ok(HTML.indexOf('id="executiveBudgetManagerPanel"') > HTML.indexOf('id="cpdoDashboardView"'), "budget management has moved out of the Executive Budget report");
+    assert.ok(manager.includes('can("budget.write")') && manager.includes("executiveBudgetManagerOfficeFilter") && manager.includes("executiveBudgetManagerSearch"), "manager actions preserve permissions and use its dedicated filters");
+    assert.ok(HTML.includes('id="executiveBudgetAccountCode"'), "budget entries can be assigned an account-code index");
+});
+
+test("project office filtering also scopes overview KPIs and historical comparisons", () => {
+    const dashboard = SCRIPT.match(/function renderMonitoringDashboard\(\) \{([\s\S]*?)\n        function renderProjectMonitoringTable/)?.[1] || "";
+    const comparison = SCRIPT.match(/function renderMonitoringComparisonTable\([\s\S]*?\n        function populateExecutiveBudgetFilters/)?.[0] || "";
+    assert.ok(dashboard.includes("officeEntries") && dashboard.includes("for (const entry of officeEntries)"), "overview KPIs use only entries from the selected office");
+    assert.ok(dashboard.includes("renderMonitoringComparisonTable(officeEntries)"), "current-year comparisons use the selected office");
+    assert.ok(comparison.includes("matchesOffice(entry)"), "historical/proposed comparison rows use the same office filter");
 });

@@ -116,6 +116,30 @@
         html[data-theme="dark"] .border-violet-200,
         html[data-theme="dark"] .border-sky-200,
         html[data-theme="dark"] .border-orange-200 { border-color: #37456a !important; }
+        .budget-augmentation-donor-option {
+            color: #334155;
+            background: transparent;
+        }
+        .budget-augmentation-donor-option:hover,
+        .budget-augmentation-donor-option:focus-visible {
+            background-color: #f1f5f9;
+        }
+        .budget-augmentation-donor-option[aria-selected="true"] {
+            color: #3730a3;
+            background-color: #eef2ff;
+        }
+        html[data-theme="dark"] .budget-augmentation-donor-option {
+            color: #e8edf6;
+        }
+        html[data-theme="dark"] .budget-augmentation-donor-option:hover,
+        html[data-theme="dark"] .budget-augmentation-donor-option:focus-visible {
+            color: #fff;
+            background-color: #1c2740;
+        }
+        html[data-theme="dark"] .budget-augmentation-donor-option[aria-selected="true"] {
+            color: #dbeafe;
+            background-color: #172238;
+        }
         html[data-theme="dark"] .shadow-sm,
         html[data-theme="dark"] .shadow-md { box-shadow: 0 1px 3px rgb(0 0 0 / 25%) !important; }
 
@@ -173,3 +197,69 @@ html[data-theme="dark"] .app-menu-item[aria-current="page"] .app-menu-icon { col
 html[data-theme="dark"] .app-menu-hint,
 html[data-theme="dark"] .app-menu-note { color: #8194ad; }
 html[data-theme="dark"] .app-menu-badge { background-color: #21364e; color: #e8edf6; }
+
+body > main[class] {
+    zoom: 1.25;
+    width: 80%;
+    max-width: 88rem;
+}
+
+/* Viewport overlays inside the scaled workspace need the inverse scale to stay viewport-sized. */
+main [class~="fixed"][class~="inset-0"] {
+    zoom: 0.8;
+    font-size: 1.125rem;
+}
+
+main [class~="fixed"][class~="inset-0"] [class~="text-[9px]"] {
+    font-size: 0.6875rem !important;
+}
+
+main [class~="fixed"][class~="inset-0"] [class~="text-[10px]"] {
+    font-size: 0.75rem !important;
+}
+
+main [class~="fixed"][class~="inset-0"] [class~="text-[11px]"] {
+    font-size: 0.8125rem !important;
+}
+
+main [class~="fixed"][class~="inset-0"] .text-xs {
+    font-size: 0.875rem !important;
+}
+
+main [class~="fixed"][class~="inset-0"] .text-sm {
+    font-size: 1rem !important;
+}
+
+main [class~="overflow-x-auto"],
+main [class~="overflow-auto"] {
+    overscroll-behavior: contain;
+}
+
+main table tbody tr:has(td):hover > td {
+    background-color: #f8fafc;
+}
+
+html[data-theme="dark"] main table tbody tr:has(td):hover > td {
+    background-color: #131c2f;
+}
+
+main button:not(:disabled):active {
+    transform: translateY(1px);
+}
+
+/* Neutralize main's zoom: 1.25 on dashboard Chart.js wrappers so container measurements stay 1:1
+   and toggling chart modes/periods keeps every chart at a fixed size. */
+.dashboard-chart-frame {
+    position: relative;
+    height: 17.5rem;
+    overflow: hidden;
+    zoom: 0.8;
+}
+
+.dashboard-chart-frame > canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100%;
+    max-height: 100%;
+}

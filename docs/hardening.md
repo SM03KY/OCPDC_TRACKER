@@ -63,17 +63,19 @@ those, not at a hostile internet-facing deployment.
   write is re-checked server-side, so an unchecked box grants nothing.
 - **Office scoping is the second half of the rule.** Rows carry an `office_code` derived
   server-side from the implementing office (never from client input), and the authoring
-  capabilities `aip.create`, `aip.edit` and `aip.submit` also require the account's office to
-  match the row's. A department encoder therefore cannot touch another department's AIP even
-  though its role permits authoring in general. Reassigning an existing row's implementing office
-  is refused outright, and a row whose office cannot be resolved is repairable only by an
-  administrator, who is the escape hatch for a row that would otherwise be permanently stuck.
+  capabilities `aip.create`, `aip.edit` and `aip.submit` are office-scoped; `aip.physical.performance`
+  is office-scoped for Encoders while Monitoring remains city-wide. A department encoder therefore
+  cannot touch another department's AIP even though its role permits authoring in general.
+  Reassigning an existing row's implementing office is refused outright, and a row whose office
+  cannot be resolved is repairable only by an administrator, who is the escape hatch for a row
+  that would otherwise be permanently stuck.
 - **Field-level authority.** `assert_entry_change_allowed()` maps each writable field to one
-  capability (`budgetPlan` → `aip.plan`, `budgetPerformance`/`physicalPerformance` →
-  `aip.performance`, `adminRemarks` → `aip.remarks`, AIP content → `aip.edit`, …), so a role
-  cannot write a field it does not own. A field with no rule is refused rather than silently
-  writable. MONITORING is the narrowest case: it may record the two performance blocks on a posted
-  AIP and nothing else. Review transitions are checked as transitions, not as field edits.
+  capability (`budgetPlan` → `aip.plan`, `budgetPerformance` → `aip.performance`,
+  `physicalPerformance` → `aip.physical.performance`, `adminRemarks` → `aip.remarks`, AIP content
+  → `aip.edit`, …), so a role cannot write a field it does not own. A field with no rule is
+  refused rather than silently writable. ENCODER may update physical performance only on posted
+  AIPs in its assigned office; MONITORING may record both performance blocks on posted AIPs and
+  nothing else. Review transitions are checked as transitions, not as field edits.
 - **Encoder-submitted obligation writes are two-phase.** `approval.submit` and `approval.decide`
   are separate capabilities, and encoders hold only the first. A queued request stores
   the payload and the revision it was written against; approval re-validates and re-applies it
@@ -117,10 +119,12 @@ those, not at a hostile internet-facing deployment.
   encoder edit it afterwards. A row that cannot be carried is skipped with its reason, never
   stored half-formed.
 - **Review decisions are transitions with an author and a reason.** `aip.review` gates approve,
-  request-changes and reject for CPDC and IT administrators; request-changes and reject are refused
+  request-changes and reject for CPDC administrators; request-changes and reject are refused
   without a message (422), and every decision or comment is appended to `review_events` with the
   actor, the prior and new status and the revision -- never edited or deleted. Reviewers have
-  city-wide review authority by the role matrix. Reports are built only from posted rows, filtered
+  city-wide review authority by the role matrix. AIP approval does not wait for a quarterly plan;
+  Budget administrators complete or adjust that plan after CPDC posts the AIP. Reports are built
+  only from posted rows, filtered
   to the selected year and the caller's office scope before any total is summed.
   The fiscal-year comparison reads two years, and the office scope is applied to *each* of them,
   so a departmental reader cannot use the second year to see past its own department -- and the

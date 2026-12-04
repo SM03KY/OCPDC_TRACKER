@@ -11,13 +11,12 @@ declare(strict_types=1);
  *
  * Authorisation is delegated: `aip_require()` / `aip_role_allows()` from permissions.php answer
  * the role questions, and the store functions answer the row-level ones (which office owns this
- * AIP, which fields may this role touch). `cpdo-register` routes encoder changes into the
- * approval queue instead of writing directly, so an authorized administrator must apply them.
+ * AIP, which fields may this role touch). `cpdo-register` writes are restricted to the citywide
+ * planning and budget administrators.
  */
 
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/ledger_store.php';
-require_once __DIR__ . '/approvals.php';
 require_once __DIR__ . '/fiscal.php';
 require_once __DIR__ . '/reviews.php';
 require_once __DIR__ . '/reports.php';
@@ -61,7 +60,6 @@ function session_payload(PDO $db, array $user): array
         'capabilities' => aip_client_capabilities($user),
         'offices' => aip_offices(),
         'roleLabels' => aip_role_labels(),
-        'pendingApprovals' => store_approval_visible_pending_count($db, $user),
         // The fiscal years travel with the session so the shell can render the year picker and
         // default every form and view to the active one, exactly as the server defaults reads.
         'fiscalYears' => store_fiscal_years($db),
@@ -108,6 +106,7 @@ try {
     }
 
     $db = ledger_database_connection();
+    aip_set_runtime_offices($db->query('SELECT office_code AS code, office_name AS name, sector FROM offices ORDER BY office_name')->fetchAll());
 
     if ($action === 'login' && $method === 'POST') {
         $payload = input();
@@ -174,7 +173,8 @@ try {
         aip_require($user, 'fiscal.manage', 'Only administrators can change the active fiscal year.');
         $payload = input();
         $year = (int)($payload['year'] ?? 0);
-        reply(['ok' => true, ...store_set_active_fiscal_year($db, $user, $year), 'eventId' => last_event_identifier($db)]);
+        $expectedActiveYear = isset($payload['previousYear']) ? (int)$payload['previousYear'] : null;
+        reply(['ok' => true, ...store_set_active_fiscal_year($db, $user, $year, $expectedActiveYear), 'eventId' => last_event_identifier($db)]);
     }
 
     // Closing a year is the freeze: it stays selectable and reportable, and every write into it is
@@ -265,15 +265,35 @@ try {
     }
 
     if ($action === 'budgets' && $method === 'GET') {
-        aip_require($user, 'view.budget', 'Budget dashboard access is restricted to CPDC and Budget administrators.');
+        aip_require($user, 'view.budget.objects', 'Your role cannot read Executive Budget objects.');
         $year = store_resolve_fiscal_year($db, $_GET['year'] ?? null);
-        reply(['entries' => store_budgets($db, $year), 'fiscalYear' => $year]);
+        $officeScope = null;
+        if ((string)($user['role'] ?? '') === 'ENCODER') {
+            $officeScope = aip_assigned_office_scope($user);
+            if ($officeScope === null || $officeScope === '' || !aip_valid_office_code($officeScope)) {
+                reply(['entries' => [], 'officeObjects' => [], 'obligationTotals' => [], 'fiscalYear' => $year]);
+            }
+        }
+        $canViewAugmentations = aip_role_allows($user, 'budget.write');
+        $budgetEntries = store_budgets($db, $year, $officeScope, $canViewAugmentations);
+        reply([
+            'entries' => $budgetEntries,
+            'officeObjects' => store_office_expenditure_objects($db, $year, $officeScope, $canViewAugmentations),
+            'obligationTotals' => store_budget_obligation_totals($db, $year, $officeScope, $budgetEntries),
+            'fiscalYear' => $year,
+        ]);
     }
 
     if ($action === 'ppa-budget-totals' && $method === 'GET') {
         aip_require($user, 'view.ppa.budget', 'Your role cannot read linked PPA annual budget totals.');
         $year = store_resolve_fiscal_year($db, $_GET['year'] ?? null);
-        reply(['entries' => (object)store_ppa_budget_totals($db, $year), 'fiscalYear' => $year]);
+        $officeScope = (string)($user['role'] ?? '') === 'ENCODER'
+            ? aip_assigned_office_scope($user)
+            : null;
+        reply([
+            'entries' => (object)store_ppa_budget_totals($db, $year, $officeScope),
+            'fiscalYear' => $year,
+        ]);
     }
 
     if ($action === 'cpdo-registers' && $method === 'GET') {
@@ -285,8 +305,12 @@ try {
     if ($action === 'obligation-requests' && $method === 'GET') {
         aip_require($user, 'view.obligations', 'Your role cannot access ObR requests.');
         $year = store_resolve_fiscal_year($db, $_GET['year'] ?? null);
+        store_obligation_requests_remove_unfunded_encoder_objects($db, $user, $year);
+        $officeScope = aip_assigned_office_scope($user);
+        $officeBudgets = store_obligation_office_budgets($db, $year, $officeScope);
         reply([
-            'requests' => store_obligation_requests($db, $user, $year),
+            'requests' => store_obligation_requests($db, $user, $year, $officeBudgets),
+            'officeBudgets' => $officeBudgets,
             'fiscalYear' => $year,
             'canCreate' => aip_role_allows($user, 'obligation.request.create'),
             'canDecide' => aip_role_allows($user, 'obligation.request.decide'),
@@ -370,6 +394,13 @@ try {
         } else {
             $filter = $requestedCode;
         }
+        $reportsUsingOfficeObligations = ['project_monitoring', 'analytics_exceptions', 'fiscal_comparison'];
+        $analyticsRows = in_array($type, $reportsUsingOfficeObligations, true)
+            ? store_analytics($db, $filter, $year)['rows']
+            : [];
+        $compareAnalyticsRows = $type === 'fiscal_comparison' && $compareYear !== null
+            ? store_analytics($db, $filter, $compareYear)['rows']
+            : [];
         $report = build_report($type, [
             'year' => $year,
             'group' => $group,
@@ -378,7 +409,26 @@ try {
             'officeLabel' => $filter === null ? 'All offices' : (aip_office_name((string)$filter) ?: 'No office assigned'),
             'entries' => store_ledger_entries($db, $year, $filter),
             'compareEntries' => $compareYear === null ? [] : store_ledger_entries($db, $compareYear, $filter),
-            'budgets' => aip_role_allows($user, 'view.budget') ? store_budgets($db, $year) : [],
+            'analyticsRows' => $analyticsRows,
+            'compareAnalyticsRows' => $compareAnalyticsRows,
+            'budgets' => aip_role_allows($user, 'view.budget')
+                ? store_budgets($db, $year, null, aip_role_allows($user, 'budget.write'))
+                : [],
+            'compareBudgets' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+                ? store_budgets($db, $compareYear, null, aip_role_allows($user, 'budget.write'))
+                : [],
+            'officeObjects' => aip_role_allows($user, 'view.budget')
+                ? store_office_expenditure_objects($db, $year, null, aip_role_allows($user, 'budget.write'))
+                : [],
+            'compareOfficeObjects' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+                ? store_office_expenditure_objects($db, $compareYear, null, aip_role_allows($user, 'budget.write'))
+                : [],
+            'officeRequests' => aip_role_allows($user, 'view.budget') || $type === 'cpdo_obligation_register'
+                ? store_report_office_requests($db, $year, $filter)
+                : [],
+            'compareOfficeRequests' => $compareYear !== null && aip_role_allows($user, 'view.budget')
+                ? store_report_office_requests($db, $compareYear, $filter)
+                : [],
         ]);
         if ($action === 'report-csv') {
             add_audit($db, $user, 'EXPORT_CSV', $report['type'], 'Exported the ' . $report['title'] . ' report for ' . report_period_label($report) . ' (' . $report['officeScope']['label'] . ').');
@@ -388,29 +438,6 @@ try {
             exit;
         }
         reply($report);
-    }
-
-    // ---- the approval queue ------------------------------------------------------------------
-    if ($action === 'approvals' && $method === 'GET') {
-        aip_require($user, 'view.approvals', 'Your role cannot read the approval queue.');
-        reply([
-            'approvals' => store_approvals($db, $user),
-            'canDecide' => aip_role_allows($user, 'approval.decide'),
-            'pending' => store_approval_visible_pending_count($db, $user),
-        ]);
-    }
-
-    if ($action === 'approval-decide' && $method === 'POST') {
-        verify_csrf();
-        aip_require($user, 'approval.decide', 'Only authorized administrators can decide a queued request.');
-        $payload = input();
-        $identifier = (string)($payload['id'] ?? '');
-        if (!preg_match('/^apr-[a-f0-9]{32}$/', $identifier)) {
-            throw new ValidationException('Invalid approval request identifier.');
-        }
-        $decision = (string)($payload['decision'] ?? '');
-        $result = store_approval_decide($db, $user, $identifier, $decision, (string)($payload['remarks'] ?? ''));
-        reply(['ok' => true, ...$result, 'eventId' => last_event_identifier($db)]);
     }
 
     // ---- ledger writes -----------------------------------------------------------------------
@@ -503,11 +530,11 @@ try {
 
     if ($action === 'clear-active-budgets' && $method === 'POST') {
         verify_csrf();
-        aip_require($user, 'budget.delete.bulk', 'Only Budget administrators can clear all Executive Budget entries.');
+        aip_require($user, 'budget.delete.bulk', 'Only Budget administrators can clear the active-year budget.');
         $payload = input();
         $expectedYear = filter_var($payload['fiscalYear'] ?? null, FILTER_VALIDATE_INT);
         if ($expectedYear === false || $expectedYear === null) {
-            throw new ValidationException('Confirm the active fiscal year before clearing budget entries.');
+            throw new ValidationException('Confirm the active fiscal year before clearing the budget.');
         }
         reply(['ok' => true, ...store_clear_active_budgets($db, $user, (int)$expectedYear)]);
     }
@@ -521,8 +548,8 @@ try {
             throw new ValidationException('Invalid ledger entry identifier.');
         }
         $baseRevision = (isset($payload['baseRevision']) && $payload['baseRevision'] !== null) ? (int)$payload['baseRevision'] : null;
-        store_delete_entry($db, $user, $id, $baseRevision);
-        reply(['ok' => true, 'deleted' => $id, 'eventId' => last_event_identifier($db)]);
+        $deleted = store_delete_entry($db, $user, $id, $baseRevision);
+        reply(['ok' => true, 'deleted' => $id, ...$deleted, 'eventId' => last_event_identifier($db)]);
     }
 
     // ---- budget writes -----------------------------------------------------------------------
@@ -530,14 +557,6 @@ try {
         verify_csrf();
         aip_require($user, 'obligation.write', 'Your role cannot update the CPDO obligation register.');
         $payload = input();
-        if (aip_role_allows($user, 'approval.submit')) {
-            // Validate through the real write path before queuing so the inbox never holds a
-            // request that could not be applied after review.
-            approval_validate_payload($db, $user, 'obligation_register', 'update', $payload);
-            $reference = (string)($payload['aipEntryId'] ?? '');
-            $request = store_approval_submit($db, $user, 'obligation_register', 'update', $reference, isset($payload['baseRevision']) ? (int)$payload['baseRevision'] : null, $payload, 'Update the obligation register for AIP ' . $reference);
-            reply(['ok' => true, 'queued' => true, 'request' => $request]);
-        }
         $result = store_cpdo_save($db, $user, $payload);
         reply(['ok' => true, 'entry' => $result['entry'], 'eventId' => last_event_identifier($db)]);
     }
@@ -548,6 +567,44 @@ try {
         $year = store_resolve_fiscal_year($db, $payload['fiscalYear'] ?? null);
         $request = store_obligation_request_create($db, $user, $payload, $year);
         reply(['ok' => true, 'request' => $request]);
+    }
+
+    if ($action === 'office-expenditure-object' && $method === 'POST') {
+        verify_csrf();
+        $payload = input();
+        $year = store_resolve_fiscal_year($db, $payload['fiscalYear'] ?? null);
+        $object = store_office_expenditure_object_create($db, $user, $payload, $year);
+        reply(['ok' => true, 'object' => $object]);
+    }
+
+    if ($action === 'office-expenditure-object-update' && $method === 'POST') {
+        verify_csrf();
+        $object = store_office_expenditure_object_update($db, $user, input());
+        reply(['ok' => true, 'object' => $object]);
+    }
+
+    if ($action === 'office-expenditure-object-adopt' && $method === 'POST') {
+        verify_csrf();
+        $object = store_office_expenditure_object_adopt($db, $user, input());
+        reply(['ok' => true, 'object' => $object]);
+    }
+
+    if ($action === 'office-expenditure-object-delete' && $method === 'POST') {
+        verify_csrf();
+        store_office_expenditure_object_delete($db, $user, input());
+        reply(['ok' => true]);
+    }
+
+    if ($action === 'office-expenditure-object-index-save' && $method === 'POST') {
+        verify_csrf();
+        $result = store_office_expenditure_object_index_save($db, $user, input());
+        reply(['ok' => true, ...$result]);
+    }
+
+    if ($action === 'office-expenditure-object-index-transaction-edit' && $method === 'POST') {
+        verify_csrf();
+        $result = store_office_expenditure_object_index_transaction_edit($db, $user, input());
+        reply(['ok' => true, ...$result]);
     }
 
     if ($action === 'obligation-request-status' && $method === 'POST') {
@@ -574,28 +631,68 @@ try {
 
     if ($action === 'budget-save' && $method === 'POST') {
         verify_csrf();
-        aip_require($user, 'budget.write', 'Your role cannot add or edit Executive Budget entries.');
+        aip_require($user, 'budget.write', 'Your role cannot edit Executive Budget entries.');
         $payload = input();
-        if (aip_role_allows($user, 'approval.submit')) {
-            approval_validate_payload($db, $user, 'budget_entry', 'save', $payload);
-            $entry = is_array($payload['entry'] ?? null) ? $payload['entry'] : [];
-            $description = trim((string)($entry['description'] ?? ''));
-            $identifier = trim((string)($entry['id'] ?? ''));
-            $isNew = $identifier === '';
-            $request = store_approval_submit(
-                $db,
-                $user,
-                'budget_entry',
-                $isNew ? 'create' : 'update',
-                $isNew ? null : $identifier,
-                isset($payload['baseRevision']) ? (int)$payload['baseRevision'] : null,
-                $payload,
-                ($isNew ? 'Add' : 'Update') . ' Executive Budget entry: ' . ($description === '' ? '(no description)' : $description)
-            );
-            reply(['ok' => true, 'queued' => true, 'request' => $request]);
+        $entry = is_array($payload['entry'] ?? null) ? $payload['entry'] : [];
+        if (isset($entry['id']) && !is_string($entry['id'])) {
+            throw new ValidationException('Invalid budget entry identifier.');
+        }
+        $identifier = trim((string)($entry['id'] ?? ''));
+        if ($identifier === '') {
+            throw new ValidationException('New Executive Budget entries must be added through the authorized import workflow.', 403);
         }
         $result = store_budget_save($db, $user, $payload);
         reply(['ok' => true, 'id' => $result['id'], 'revision' => $result['revision']]);
+    }
+
+    if ($action === 'budget-adopt' && $method === 'POST') {
+        verify_csrf();
+        aip_require($user, 'budget.adopt', 'Your role cannot approve or adopt Executive Budget entries.');
+        $payload = input();
+        $id = trim((string)($payload['id'] ?? ''));
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,80}$/', $id)) {
+            throw new ValidationException('Invalid Executive Budget entry.');
+        }
+        $baseRevision = isset($payload['baseRevision']) ? (int)$payload['baseRevision'] : null;
+        reply(['ok' => true, ...store_budget_adopt($db, $user, $id, $baseRevision)]);
+    }
+
+    if ($action === 'budget-index-append' && $method === 'POST') {
+        verify_csrf();
+        aip_require($user, 'budget.write', 'Your role cannot add Index of Expenditure records.');
+        $payload = input();
+        $id = trim((string)($payload['id'] ?? ''));
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,80}$/', $id)) {
+            throw new ValidationException('Invalid Executive Budget entry.');
+        }
+        $baseRevision = isset($payload['baseRevision']) ? (int)$payload['baseRevision'] : null;
+        reply(['ok' => true, ...store_budget_append_expenditure_indexes($db, $user, $id, $baseRevision, $payload['indexes'] ?? null)]);
+    }
+
+    if ($action === 'budget-index-transaction-edit' && $method === 'POST') {
+        verify_csrf();
+        reply(['ok' => true, ...store_budget_edit_expenditure_transaction($db, $user, input())]);
+    }
+
+    if ($action === 'budget-augment' && $method === 'POST') {
+        verify_csrf();
+        reply(['ok' => true, ...store_budget_augment($db, $user, input())]);
+    }
+
+    if ($action === 'budget-augmentation-decision' && $method === 'POST') {
+        verify_csrf();
+        reply(['ok' => true, ...store_budget_augmentation_decide($db, $user, input())]);
+    }
+
+    if ($action === 'budget-augmentation-edit' && $method === 'POST') {
+        verify_csrf();
+        reply(['ok' => true, ...store_budget_edit_augmentation($db, $user, input())]);
+    }
+
+    if ($action === 'budget-recap-save' && $method === 'POST') {
+        verify_csrf();
+        $result = store_budget_recap_save($db, $user, input());
+        reply(['ok' => true, ...$result]);
     }
 
     if ($action === 'budget-delete' && $method === 'POST') {
@@ -609,18 +706,13 @@ try {
         if (!preg_match('/^[a-zA-Z0-9_-]{1,80}$/', $id)) {
             throw new ValidationException('Invalid budget entry.');
         }
-        if (aip_role_allows($user, 'approval.submit')) {
-            approval_validate_payload($db, $user, 'budget_entry', 'delete', ['id' => $id, 'baseRevision' => $payload['baseRevision'] ?? null]);
-            $request = store_approval_submit($db, $user, 'budget_entry', 'delete', $id, isset($payload['baseRevision']) ? (int)$payload['baseRevision'] : null, ['id' => $id, 'baseRevision' => $payload['baseRevision'] ?? null], 'Delete Executive Budget entry ' . $id);
-            reply(['ok' => true, 'queued' => true, 'request' => $request]);
-        }
         $baseRevision = (isset($payload['baseRevision']) && $payload['baseRevision'] !== null) ? (int)$payload['baseRevision'] : null;
         store_budget_delete($db, $user, $id, $baseRevision);
         reply(['ok' => true]);
     }
 
     // ---- bulk import -------------------------------------------------------------------------
-    if (($action === 'import-validate' || $action === 'import-commit') && $method === 'POST') {
+    if (($action === 'import-validate' || $action === 'import-commit' || $action === 'import-office-apply') && $method === 'POST') {
         verify_csrf();
         $payload = input();
         $kind = (string)($payload['kind'] ?? '');
@@ -645,31 +737,52 @@ try {
         if (trim($csv) === '') {
             throw new ValidationException('Choose a CSV file to import.');
         }
-        // Naming a duplicate policy is the planning office's decision; leaving the field out means
-        // the default, which every importing role gets. Only `skip` is built.
-        $duplicateMode = $payload['duplicateMode'] ?? null;
-        if ($duplicateMode !== null) {
-            aip_require($user, 'aip.duplicate.override', 'Only a planning administrator can choose how duplicate reference codes are handled.');
-            $duplicateMode = trim((string)$duplicateMode);
-        }
-        if ($duplicateMode === null || $duplicateMode === '') {
-            $duplicateMode = 'skip';
-        }
-        if ($duplicateMode !== 'skip') {
-            throw new ValidationException('That duplicate mode is not available. Duplicate rows are skipped.', 422);
-        }
         $year = store_resolve_fiscal_year($db, $_GET['year'] ?? ($payload['fiscalYear'] ?? null));
-        if ($action === 'import-validate') {
+        if ($action === 'import-validate' || $action === 'import-office-apply') {
             if ($kind === 'monitoring') {
+                if ($action === 'import-office-apply') {
+                    throw new ValidationException('Monitoring imports must use an existing office.');
+                }
                 $preview = import_validate($kind, $csv, [], [], false, false, store_ledger_entries($db, $year));
                 unset($preview['updates']);
                 unset($preview['revisionHash']);
                 reply($preview);
             }
-            [$existing, $posted, $postedEntries] = store_import_context($db, $year);
-            reply(import_validate($kind, $csv, array_keys($existing), array_keys($posted), $kind === 'aip' && (string)$user['role'] === 'CPDC_ADMIN', $alreadyApproved, $postedEntries, $duplicateMode));
+            [$existing, $posted, $postedEntries, $budgetEntries, $officeObjects] = store_import_context($db, $year, $kind === 'budget');
+            $preview = import_validate($kind, $csv, array_keys($existing), array_keys($posted), $kind === 'aip' && (string)$user['role'] === 'CPDC_ADMIN', $alreadyApproved, $postedEntries, $year, $budgetEntries, $officeObjects);
+            if ($action === 'import-office-apply') {
+                $line = $payload['line'] ?? null;
+                if (!is_int($line) || $line < 2) {
+                    throw new ValidationException('Choose a valid import row.');
+                }
+                $office = import_office_apply_target($preview, $line);
+                $db->beginTransaction();
+                $created = false;
+                try {
+                    $findOffice = $db->prepare('SELECT office_name FROM offices WHERE office_code = ? FOR UPDATE');
+                    $findOffice->execute([$office['code']]);
+                    $existingName = $findOffice->fetchColumn();
+                    if ($existingName === false) {
+                        $db->prepare('INSERT INTO offices (office_code, office_name, sector) VALUES (?, ?, ?)')->execute([$office['code'], $office['name'], '']);
+                        add_audit($db, $user, 'CREATE_OFFICE', $office['code'], 'Created office "' . $office['name'] . '" from an import preview.');
+                        $created = true;
+                    } elseif (aip_normalize_office((string)$existingName) !== aip_normalize_office($office['name'])) {
+                        throw new ConflictException('The proposed office code is already assigned. Preview the file again.');
+                    }
+                    $db->commit();
+                } catch (Throwable $exception) {
+                    if ($db->inTransaction()) {
+                        $db->rollBack();
+                    }
+                    throw $exception;
+                }
+                aip_add_runtime_office(['code' => $office['code'], 'name' => $office['name'], 'sector' => '']);
+                $preview = import_validate($kind, $csv, array_keys($existing), array_keys($posted), $kind === 'aip' && (string)$user['role'] === 'CPDC_ADMIN', $alreadyApproved, $postedEntries, $year, $budgetEntries, $officeObjects);
+                reply([...$preview, 'officeApplied' => ['code' => $office['code'], 'name' => $office['name'], 'created' => $created]]);
+            }
+            reply($preview);
         }
-        $result = store_import_commit($db, $user, $kind, $csv, (string)($payload['hash'] ?? ''), $year, $alreadyApproved, $duplicateMode);
+        $result = store_import_commit($db, $user, $kind, $csv, (string)($payload['hash'] ?? ''), $year, $alreadyApproved);
         reply(['ok' => true, ...$result, 'eventId' => last_event_identifier($db)]);
     }
 
@@ -741,7 +854,9 @@ try {
     reply_conflict($exception);
 } catch (Throwable $exception) {
     error_log('AIP ledger error: ' . $exception->getMessage());
-    if ($exception instanceof PDOException && str_contains($exception->getMessage(), 'Unknown column')) {
+    if ($exception instanceof PDOException
+        && (in_array((string)$exception->getCode(), ['42S02', '42S22'], true)
+            || str_contains($exception->getMessage(), 'Unknown column'))) {
         reply(['error' => 'The database schema is out of date. Run "php migrate.php" or open setup.php once.'], 500);
     }
     reply(['error' => 'Server error. Check that MySQL is running and the database is configured.'], 500);

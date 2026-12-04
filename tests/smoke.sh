@@ -770,8 +770,7 @@ assert_eq "the system reset is refused without AIP_ALLOW_RESET (403)" "$(status_
 RESULT="$(request GET me)"
 assert_eq "me ships the capability map" "$(body_of "$RESULT" | jsonq 'o.capabilities["manage.users"]')" "true"
 assert_eq "me ships the audit capability" "$(body_of "$RESULT" | jsonq 'o.capabilities["view.audit"]')" "true"
-# 32: the workbook's 29 sheets plus CPD, OCPDC and OCPDO, which are separate departments there.
-assert_eq "me ships the canonical office list" "$(body_of "$RESULT" | jsonq 'o.offices.length')" "32"
+assert_eq "me ships the canonical office list" "$(body_of "$RESULT" | jsonq 'o.offices.length')" "29"
 assert_eq "me reports this account's office assignment" "$(body_of "$RESULT" | jsonq 'o.user.officeCode')" "CPDO"
 
 # Requirement 4: an administrator may edit the AIP only for the office it is assigned to. The

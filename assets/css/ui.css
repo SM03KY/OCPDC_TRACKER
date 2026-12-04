@@ -5,6 +5,10 @@
     --ui-radius: 0.625rem;
 }
 
+html {
+    font-size: 17px;
+}
+
 * {
     -webkit-tap-highlight-color: transparent;
 }
@@ -38,10 +42,29 @@ button:disabled,
     outline-offset: 2px;
 }
 
+.office-dropdown-surface {
+    background-color: #fff;
+}
+
+html[data-theme="dark"] .office-dropdown-surface {
+    background-color: #0f172b !important;
+}
+
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]),
 select,
 textarea {
     border-radius: var(--ui-radius);
+}
+
+input[type="number"] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 
 input::placeholder,
@@ -90,6 +113,10 @@ table tbody tr {
 }
 
 @media (max-width: 767px) {
+    html {
+        font-size: 16px;
+    }
+
     .login-shell {
         min-height: 0;
         border-radius: 1rem;

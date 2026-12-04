@@ -28,7 +28,7 @@ try {
         user_identifier INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
         username VARCHAR(80) NOT NULL UNIQUE,
         display_name VARCHAR(120) NOT NULL,
-        role ENUM('ENCODER','CPDC_ADMIN','BUDGET_ADMIN','MONITORING','IT_ADMIN') NOT NULL,
+        role ENUM('ENCODER','CPDC_ADMIN','BUDGET_ADMIN','IT_ADMIN') NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB");

@@ -173,6 +173,20 @@ body {
     color: var(--muted);
 }
 
+.report-financial-sources {
+    margin-top: 24px;
+}
+
+.report-financial-sources h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+}
+
+.report-financial-sources > p {
+    margin: 0 0 10px;
+    color: var(--muted);
+}
+
 .report-error {
     border-color: #fca5a5;
     color: #b91c1c;
